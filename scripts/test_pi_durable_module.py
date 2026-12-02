@@ -46,11 +46,10 @@ STUDIO_PF_RULES = (
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
 )
 # The sandbox anchor before planning on VMs (durable-pi-workspace#48): with the
-# forge broker, the VM broker and planning disabled it is exactly this.
+# forge broker and planning disabled it is exactly this.
 SANDBOX_PF_RULES_WITHOUT_PLANNING = STUDIO_PF_RULES.replace(FORGE_BROKER_PF_RULE, "")
 # The planning service network's anchor (durable-pi-workspace#48): the network
-# reaches the forge broker (8894) and the VM broker (8895) on its gateway, then
-# the model proxy (8892, `planning.modelProxy`, durable-pi-workspace#443), then
+# reaches the forge broker (8894) on its gateway, then the model proxy (8892, `planning.modelProxy`, durable-pi-workspace#443), then
 # the SSH port forwarders' ports (8896 and 8897, durable-pi-workspace#421 and
 # #535), and nothing else.
 PLANNING_PF_ANCHOR = "com.apple/101.pi-durable-planning"
@@ -61,7 +60,6 @@ WORKSPACE_RELAY_PF_RULES = WORKSPACE_RELAY_PF_RULE + SECOND_RELAY_PF_RULE
 PLANNING_PF_RULES = (
     "# Pi Durable planning service network isolation: nix-configs modules/services/pi-durable.nix\n"
     "pass in quick inet proto tcp from { 192.168.129.0/24 } to 192.168.129.1 port 8894 flags S/SA keep state\n"
-    "pass in quick inet proto tcp from { 192.168.129.0/24 } to 192.168.129.1 port 8895 flags S/SA keep state\n"
     + PLANNING_MODEL_PROXY_PF_RULE
     + WORKSPACE_RELAY_PF_RULES +
     "block return in quick on ! lo0 inet from { 192.168.129.0/24 } to any\n"
@@ -70,8 +68,8 @@ PLANNING_PF_RULES = (
 )
 # Planning's sandbox network's anchor (durable-pi-workspace#535): its sandbox
 # VMs reach their sandbox proxy (8888 on their own gateway) and the Forgejo
-# proxy (8894), and nothing else: not the model proxy, the old planning VM
-# supervisor (8895) or the SSH port forwarders (8896, 8897).
+# proxy (8894), and nothing else: not the model proxy or the SSH port
+# forwarders (8896, 8897).
 PLANNING_SANDBOX_PF_ANCHOR = "com.apple/102.pi-durable-planning-sandbox"
 PLANNING_SANDBOX_PF_RULES = (
     "# Pi Durable planning sandbox network isolation: nix-configs modules/services/pi-durable.nix\n"
@@ -149,17 +147,26 @@ SUMMARY = f"""{{
     + config.system.activationScripts.postActivation.text;
   failed = {FAILED};
 }}"""
+# Studio's pi-durable agents, every one. Planning's VMs and its page's port forwarder are the VM supervisor's.
+STUDIO_AGENTS = sorted([
+    "pi-durable-forge-broker", "pi-durable-github-proxy", "pi-durable-model-proxy",
+    "pi-durable-net-anchor-pi-durable-planning", "pi-durable-net-anchor-pi-durable-planning-sandbox",
+    "pi-durable-net-anchor-pi-durable-sgg", "pi-durable-net-anchor-pi-durable-sgg-sandbox",
+    "pi-durable-net-anchor-pi-durable-sgg-service", "pi-durable-planning-sandbox-proxy", "pi-durable-proxy",
+    "pi-durable-replay-proxy", "pi-durable-sgg", "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy",
+    "pi-durable-supervisor",
+])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
 PF_RULES = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-sgg.pf") {PF_DAEMON}.ProgramArguments))'
 PLANNING_PF_DAEMON = "config.launchd.daemons.pi-durable-planning-pf.serviceConfig"
 PLANNING_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-planning.pf") {PLANNING_PF_DAEMON}.ProgramArguments))'
 PLANNING_SANDBOX_PF_DAEMON = "config.launchd.daemons.pi-durable-planning-sandbox-pf.serviceConfig"
 PLANNING_SANDBOX_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-planning-sandbox.pf") {PLANNING_SANDBOX_PF_DAEMON}.ProgramArguments))'
-# Planning on VMs off: the forge broker, the VM broker and the planning service.
+# Planning on VMs off: the forge broker and the planning service.
 # SGG's service and sandbox networks (durable-pi-workspace#555) off too: they
 # are the newest, and the scenarios that turn the forge broker off predate them.
 NO_SGG_NETWORKS = "sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false;"
-NO_PLANNING = f"forgeBroker.enable = lib.mkForce false; vmBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false; {NO_SGG_NETWORKS}"
+NO_PLANNING = f"forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false; {NO_SGG_NETWORKS}"
 # Studio sets the commissioning inputs, so a scenario forces the ones it is about.
 ENABLED = (
     "{ enable = lib.mkForce true; proxy = { network = lib.mkForce null; listenAddress = lib.mkForce null; allowedClients = lib.mkForce [ ]; }; "
@@ -184,11 +191,11 @@ class StudioAsCommissioned(unittest.TestCase):
         self.assertIn("pi-durable-model-proxy", s["agents"])
         self.assertIn("pi-durable-github-proxy", s["agents"])
         self.assertIn("pi-durable-replay-proxy", s["agents"])
-        for agent in ("pi-durable-forge-broker", "pi-durable-vm-broker", "pi-durable-planning-sandbox-proxy"):
+        for agent in ("pi-durable-forge-broker", "pi-durable-planning-sandbox-proxy"):
             self.assertIn(agent, s["agents"])
-        # The old launcher and the old port forwarder on 8792 are off since the cut-over (#535).
-        for agent in ("pi-durable-planning-service", "pi-durable-planning-relay"):
-            self.assertNotIn(agent, s["agents"])
+        # Exactly these agents: the VM supervisor runs planning's VMs and its page's port forwarder, so no other
+        # agent of this module starts a planning VM or binds 127.0.0.1:8792 (durable-pi-workspace#535).
+        self.assertEqual(STUDIO_AGENTS, sorted(a for a in s["agents"] if a.startswith("pi-durable")))
         # The only root jobs: the boot-time pf loaders, one per anchor.
         self.assertEqual(["pi-durable-pf", "pi-durable-planning-pf", "pi-durable-planning-sandbox-pf", "pi-durable-sgg-sandbox-pf",
                           "pi-durable-sgg-service-pf"],
@@ -737,15 +744,14 @@ def planning(listen='"192.168.129.1"', clients='[ "192.168.129.0/24" ]', ipv6='"
 
 
 class PlanningOff(unittest.TestCase):
-    """With the forge broker, the VM broker and planning disabled, everything is as before durable-pi-workspace#48."""
+    """With the forge broker and planning disabled, everything is as before durable-pi-workspace#48."""
 
     OFF = f"{{ {NO_PLANNING} }}"
 
     def test_disabled_leaves_the_sandbox_anchor_byte_identical_and_declares_nothing_new(self):
         s = studio(self.OFF, SUMMARY)
         self.assertEqual([], s["failed"])
-        for agent in ("pi-durable-forge-broker", "pi-durable-vm-broker", "pi-durable-planning-service", "pi-durable-planning-relay",
-                      "pi-durable-planning-sandbox-proxy"):
+        for agent in ("pi-durable-forge-broker", "pi-durable-planning-sandbox-proxy"):
             self.assertNotIn(agent, s["agents"])
         self.assertEqual(["pi-durable-pf"], [name for name in s["system"] if "pi-durable" in name])
         self.assertEqual(SANDBOX_PF_RULES_WITHOUT_PLANNING, studio(self.OFF, f"builtins.readFile {PF_RULES}"))
@@ -761,7 +767,6 @@ class PlanningOff(unittest.TestCase):
             [line for line in STUDIO_PF_RULES.splitlines(True) if line != FORGE_BROKER_PF_RULE],
         )
         self.assertEqual(1, STUDIO_PF_RULES.count(FORGE_BROKER_PF_RULE))
-        self.assertNotIn("8895", STUDIO_PF_RULES)
 
 
 class ForgeBroker(unittest.TestCase):
@@ -818,99 +823,11 @@ class ForgeBroker(unittest.TestCase):
                 self.assertTrue(any(m.startswith("services.pi-durable.forgeBroker.port must differ") and what in m for m in failed), failed)
 
 
-class VmBroker(unittest.TestCase):
-    """The VM broker (durable-pi-workspace#48): 8895 on the planning gateway alone, never in the sandbox anchor."""
-
-    AGENT = f"{AGENTS}.pi-durable-vm-broker.serviceConfig"
-
-    def test_agent_runs_the_contract_command_with_nix_git_then_the_container_cli(self):
-        agent = studio("{ }", self.AGENT)
-        node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-model-proxy.serviceConfig.ProgramArguments")
-        self.assertEqual(
-            [node, f"{DEPLOYMENT}/dist/workspaces/proxies/src/planning-vm-supervisor-main.js", "run", "--config", f"{HOME}/.config/pi-durable/vm-broker.json"],
-            agent["ProgramArguments"],
-        )
-        self.assertEqual({"HOME", "PATH"}, set(agent["EnvironmentVariables"]))
-        self.assertEqual(HOME, agent["EnvironmentVariables"]["HOME"])
-        [git] = studio("{ }", 'map (p: "${p}/bin") [ pkgs.git ]')
-        self.assertRegex(git, r"^/nix/store/[0-9a-z]{32}-git-[0-9.]+/bin$")
-        self.assertEqual(f"{git}:{SYSTEM_PATH}", agent["EnvironmentVariables"]["PATH"])
-        self.assertIs(True, agent["RunAtLoad"])
-        self.assertIs(True, agent["KeepAlive"])
-        self.assertEqual(30, agent["ExitTimeOut"])
-        self.assertEqual("/tmp/pi-durable-vm-broker.log", agent["StandardOutPath"])
-        self.assertEqual("/tmp/pi-durable-vm-broker.error.log", agent["StandardErrorPath"])
-
-    def test_port_follows_the_option_into_the_planning_anchor_alone(self):
-        settings = "{ vmBroker.port = lib.mkForce 9895; }"
-        self.assertEqual(STUDIO_PF_RULES, studio(settings, f"builtins.readFile {PF_RULES}"))
-        self.assertEqual(PLANNING_PF_RULES.replace("port 8895 ", "port 9895 "), studio(settings, f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
-
-    def test_refuses_without_planning_on_a_page_port_or_in_the_sandbox_anchor(self):
-        in_sandbox = [
-            "{ vmBroker.port = lib.mkForce 8888; }",
-            "{ vmBroker.port = lib.mkForce 8892; }",
-            "{ vmBroker.port = lib.mkForce 8893; }",
-            "{ vmBroker.port = lib.mkForce 8889; }",
-            "{ vmBroker.port = lib.mkForce 8894; }",
-            # Another proxy moved onto the VM broker's port would put it in the sandbox anchor.
-            "{ modelProxy.port = lib.mkForce 8895; }",
-            "{ forgeBroker.port = lib.mkForce 8895; }",
-        ]
-        pages = [f"{{ vmBroker.port = lib.mkForce {port}; }}" for port in (8790, 8791, 8792)]
-        accepted, no_planning, *results = failures(
-            "{ }",
-            "{ planning.enable = lib.mkForce false; }",
-            *in_sandbox,
-            *pages,
-        )
-        self.assertEqual([], accepted)
-        self.assertTrue(any("vmBroker requires services.pi-durable.planning" in m for m in no_planning), no_planning)
-        for settings, failed in zip(in_sandbox, results):
-            with self.subTest(settings):
-                self.assertTrue(any("vmBroker.port must never be passed by the sandbox network's pf anchor" in m for m in failed), failed)
-        for settings, failed in zip(pages, results[len(in_sandbox):]):
-            with self.subTest(settings):
-                self.assertTrue(any("vmBroker.port must differ from the pages' ports" in m for m in failed), failed)
-
-
 class Planning(unittest.TestCase):
-    """The planning service (durable-pi-workspace#48): its launcher, its relay (off on Studio since the cut-over, so
-    pinned on here), its pf anchor and its route."""
+    """Planning on VMs (durable-pi-workspace#48, #535): its network's pf anchor and its page's route."""
 
-    LAUNCHER = f"{AGENTS}.pi-durable-planning-service.serviceConfig"
-    RELAY = f"{AGENTS}.pi-durable-planning-relay.serviceConfig"
 
-    def test_launcher_runs_the_contract_command_with_only_the_system_path(self):
-        agent = studio(PlanningLauncher.ON, self.LAUNCHER)
-        node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-model-proxy.serviceConfig.ProgramArguments")
-        self.assertEqual(
-            [node, f"{DEPLOYMENT}/dist/workspaces/planning/src/service-vm.js", "run", "--config", f"{HOME}/.config/pi-durable/planning-service-vm.json"],
-            agent["ProgramArguments"],
-        )
-        # The container CLI (/usr/local/bin) and nothing of Homebrew's or Nix's; no secret.
-        self.assertEqual({"HOME": HOME, "PATH": SYSTEM_PATH}, agent["EnvironmentVariables"])
-        self.assertIs(True, agent["RunAtLoad"])
-        self.assertIs(True, agent["KeepAlive"])
-        self.assertEqual(60, agent["ExitTimeOut"])
-        self.assertEqual("/tmp/pi-durable-planning-service.log", agent["StandardOutPath"])
-        self.assertEqual("/tmp/pi-durable-planning-service.error.log", agent["StandardErrorPath"])
-
-    def test_relay_runs_the_contract_command_with_home_only(self):
-        agent = studio(PlanningLauncher.ON, self.RELAY)
-        node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-model-proxy.serviceConfig.ProgramArguments")
-        self.assertEqual(
-            [node, f"{DEPLOYMENT}/dist/workspaces/proxies/src/port-forwarder-main.js", "run", "--config", f"{HOME}/.config/pi-durable/planning-relay.json"],
-            agent["ProgramArguments"],
-        )
-        self.assertEqual({"HOME": HOME}, agent["EnvironmentVariables"])
-        self.assertIs(True, agent["RunAtLoad"])
-        self.assertIs(True, agent["KeepAlive"])
-        self.assertIsNone(agent.get("ExitTimeOut"))
-        self.assertEqual("/tmp/pi-durable-planning-relay.log", agent["StandardOutPath"])
-        self.assertEqual("/tmp/pi-durable-planning-relay.error.log", agent["StandardErrorPath"])
-
-    def test_anchor_passes_the_two_brokers_and_refuses_everything_else(self):
+    def test_anchor_passes_the_forge_broker_its_model_proxy_and_relays_and_refuses_everything_else(self):
         self.assertEqual(PLANNING_PF_RULES, studio("{ }", f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
 
     def test_this_macs_pfctl_parses_the_planning_anchor_as_intended(self):
@@ -922,7 +839,6 @@ class Planning(unittest.TestCase):
         self.assertEqual(0, parsed.returncode, parsed.stderr)
         lines = parsed.stdout.splitlines()
         forge = "pass in quick inet proto tcp from 192.168.129.0/24 to 192.168.129.1 port = 8894 flags S/SA keep state"
-        vm = "pass in quick inet proto tcp from 192.168.129.0/24 to 192.168.129.1 port = 8895 flags S/SA keep state"
         model = "pass in quick inet proto tcp from 192.168.129.0/24 to 192.168.129.1 port = 8892 flags S/SA keep state"
         relay = "pass in quick inet proto tcp from 192.168.129.0/24 to 192.168.129.1 port = 8896 flags S/SA keep state"
         second = relay.replace("8896", "8897")
@@ -932,12 +848,11 @@ class Planning(unittest.TestCase):
             for bridge in BRIDGES for proto in ("tcp", "udp")
         }
         self.assertEqual(
-            {forge, vm, model, relay, second, blocking, "block return in quick on ! lo0 inet6 from fdd2:4a0c:729f:fb6::/64 to any"} | link_local,
+            {forge, model, relay, second, blocking, "block return in quick on ! lo0 inet6 from fdd2:4a0c:729f:fb6::/64 to any"} | link_local,
             set(lines),
         )
         self.assertEqual(len(lines), len(set(lines)))
         self.assertLess(lines.index(forge), lines.index(blocking))
-        self.assertLess(lines.index(vm), lines.index(blocking))
         self.assertLess(lines.index(model), lines.index(blocking))
         self.assertLess(lines.index(relay), lines.index(blocking))
         self.assertLess(lines.index(second), lines.index(blocking))
@@ -973,11 +888,10 @@ class Planning(unittest.TestCase):
             activation.index("# === pi-durable planning service network isolation (pf) ==="),
             activation.index(" 8792 http://127.0.0.1:8792;"),
         )
-        unrouted = studio("{ planning = { tailscaleHttpsPort = lib.mkForce null; launcher = lib.mkForce true; }; }", SUMMARY)
+        unrouted = studio("{ planning.tailscaleHttpsPort = lib.mkForce null; }", SUMMARY)
         self.assertEqual([], unrouted["failed"])
         self.assertEqual(2, unrouted["activation"].count("pi-durable-page-route.sh"))
         self.assertNotIn("http://127.0.0.1:8792", unrouted["activation"])
-        self.assertIn("pi-durable-planning-relay", unrouted["agents"])
         moved = studio("{ planning = { relayPort = lib.mkForce 8793; tailscaleHttpsPort = lib.mkForce 8445; }; }",
                        "config.system.activationScripts.extraActivation.text")
         self.assertIn(" 8445 http://127.0.0.1:8793;", moved)
@@ -1012,18 +926,17 @@ class Planning(unittest.TestCase):
             with self.subTest(settings):
                 self.assertTrue(any("must never equal the sandbox network's" in m for m in failed), failed)
 
-    def test_refuses_without_its_brokers_or_on_clashing_ports(self):
-        no_forge, no_vm, disabled, relay_page, relay_sampler, serve_page, serve_sampler = failures(
+    def test_refuses_without_the_forge_broker_or_on_clashing_ports(self):
+        no_forge, disabled, relay_page, relay_sampler, serve_page, serve_sampler = failures(
             "{ forgeBroker.enable = lib.mkForce false; }",
-            "{ vmBroker.enable = lib.mkForce false; }",
             "{ enable = lib.mkForce false; }",
             "{ planning.relayPort = lib.mkForce 8790; }",
             "{ planning.relayPort = lib.mkForce 8791; }",
             "{ planning.tailscaleHttpsPort = lib.mkForce 8790; }",
             "{ planning.tailscaleHttpsPort = lib.mkForce 8791; }",
         )
-        for failed in (no_forge, no_vm, disabled):
-            self.assertTrue(any("planning requires services.pi-durable.enable, forgeBroker and vmBroker" in m for m in failed), failed)
+        for failed in (no_forge, disabled):
+            self.assertTrue(any("planning requires services.pi-durable.enable and forgeBroker" in m for m in failed), failed)
         for failed in (relay_page, relay_sampler):
             self.assertTrue(any("planning.relayPort must differ from the pages' ports" in m for m in failed), failed)
         for failed in (serve_page, serve_sampler):
@@ -1049,10 +962,10 @@ class WorkspaceRelayPorts(unittest.TestCase):
         planning_rules = studio("{ }", f"builtins.readFile {PLANNING_PF_RULES_FILE}")
         self.assertEqual(1, planning_rules.count(WORKSPACE_RELAY_PF_RULE))
         self.assertEqual(1, planning_rules.count(SECOND_RELAY_PF_RULE))
-        # After the brokers' passes, in order, before every block.
+        # After the forge broker's and the model proxy's passes, in order, before every block.
         lines = planning_rules.splitlines(True)
-        self.assertEqual([WORKSPACE_RELAY_PF_RULE, SECOND_RELAY_PF_RULE], lines[4:6])
-        self.assertTrue(lines[6].startswith("block return "))
+        self.assertEqual([WORKSPACE_RELAY_PF_RULE, SECOND_RELAY_PF_RULE], lines[3:5])
+        self.assertTrue(lines[5].startswith("block return "))
         for rules_file in (PF_RULES, PLANNING_SANDBOX_PF_RULES_FILE):
             rules = studio("{ }", f"builtins.readFile {rules_file}")
             self.assertNotIn("8896", rules)
@@ -1079,12 +992,10 @@ class WorkspaceRelayPorts(unittest.TestCase):
     def test_refuses_a_sandbox_anchor_port_or_one_already_passed_on_the_planning_gateway(self):
         in_sandbox = [f"{{ planning.workspaceRelayPorts = lib.mkForce [ 8896 {port} ]; }}" for port in (8888, 8892, 8893, 8889, 8894)]
         # A sandbox listener moved onto the relay port would put it in the sandbox anchor.
-        moved = ["{ modelProxy.port = lib.mkForce 8896; }", "{ replayProxy.port = lib.mkForce 8896; }"]
-        on_planning = [
-            "{ planning.workspaceRelayPorts = lib.mkForce [ 8895 ]; }",
-            "{ planning.workspaceRelayPorts = lib.mkForce [ 8896 8896 ]; }",
-            "{ vmBroker.port = lib.mkForce 8896; }",
-        ]
+        moved = ["{ modelProxy.port = lib.mkForce 8896; }", "{ replayProxy.port = lib.mkForce 8896; }", "{ forgeBroker.port = lib.mkForce 8896; }"]
+        # Every other port the planning gateway passes is the sandbox anchor's too, so a port listed twice is the
+        # one refusal that is the planning gateway's alone.
+        on_planning = ["{ planning.workspaceRelayPorts = lib.mkForce [ 8896 8896 ]; }"]
         accepted, *results = failures("{ }", *in_sandbox, *moved, *on_planning)
         self.assertEqual([], accepted)
         sandbox_message = "services.pi-durable.planning.workspaceRelayPorts must never be passed by the sandbox network's pf anchor"
@@ -1127,8 +1038,8 @@ class PlanningSandbox(unittest.TestCase):
     def test_anchor_passes_its_sandbox_proxy_and_the_forgejo_proxy_and_nothing_else(self):
         rules = studio("{ }", f"builtins.readFile {PLANNING_SANDBOX_PF_RULES_FILE}")
         self.assertEqual(PLANNING_SANDBOX_PF_RULES, rules)
-        # Not the model proxy, the old planning VM supervisor or the SSH port forwarders.
-        for port in ("8892", "8893", "8889", "8895", "8896", "8897"):
+        # Not the model proxy, the write proxy, the replay proxy or the SSH port forwarders.
+        for port in ("8892", "8893", "8889", "8896", "8897"):
             self.assertNotIn(port, rules)
         # And the other two anchors never pass this network.
         for other in (PF_RULES, PLANNING_PF_RULES_FILE):
@@ -1266,7 +1177,7 @@ class PlanningSandbox(unittest.TestCase):
         message = "services.pi-durable.planningSandbox requires services.pi-durable.enable, planning and forgeBroker"
         accepted, no_planning, no_forge, disabled = failures(
             "{ }",
-            "{ planning.enable = lib.mkForce false; vmBroker.enable = lib.mkForce false; }",
+            "{ planning.enable = lib.mkForce false; }",
             "{ forgeBroker.enable = lib.mkForce false; }",
             "{ enable = lib.mkForce false; }",
         )
@@ -1277,8 +1188,8 @@ class PlanningSandbox(unittest.TestCase):
     def test_refuses_github_hosts_inexact_names_and_ports_it_must_never_pass(self):
         github = ["github.com", "api.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com"]
         inexact = ["*.npmjs.org", "Registry.npmjs.org"]
-        # The Forgejo proxy's port, the model proxy's, the old planning VM supervisor's and the SSH port forwarders'.
-        never = [8894, 8892, 8895, 8896, 8897]
+        # The Forgejo proxy's port, the model proxy's and the SSH port forwarders'.
+        never = [8894, 8892, 8896, 8897]
         results = failures(
             *[f'{{ planningSandbox.sandboxProxy.allowedDomains = lib.mkForce [ "registry.npmjs.org" "{d}" ]; }}' for d in github + inexact],
             *[f"{{ planningSandbox.sandboxProxy.port = lib.mkForce {port}; }}" for port in never],
@@ -1457,8 +1368,8 @@ class SggServiceNetwork(SggNetworksCommon, unittest.TestCase):
     def test_passes_the_host_proxies_and_port_forwarders_and_never_a_sandbox_listener(self):
         self.assertEqual([8896, 8897, 8898], studio("{ }", "config.services.pi-durable.sggServiceNetwork.portForwarderPorts"))
         rules = studio("{ }", f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
-        # No sandbox proxy, replay proxy, push route, read listener or old planning VM supervisor.
-        for port in ("8888", "8889", "8893", "8900", "8895"):
+        # No sandbox proxy, replay proxy, push route or read listener.
+        for port in ("8888", "8889", "8893", "8900"):
             self.assertNotIn(f"port {port} ", rules)
 
     def test_ports_follow_the_options(self):
@@ -1485,7 +1396,7 @@ class SggServiceNetwork(SggNetworksCommon, unittest.TestCase):
 
     def test_refuses_a_port_listed_twice_or_a_listener_it_must_never_pass(self):
         message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once"
-        cases = [f"{{ sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 {p} ]; }}" for p in (8896, 8892, 8899, 8894, 8888, 8889, 8893, 8900, 8895)]
+        cases = [f"{{ sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 {p} ]; }}" for p in (8896, 8892, 8899, 8894, 8888, 8889, 8893, 8900)]
         cases += ["{ githubProxy.serviceListener.port = lib.mkForce 8900; }", "{ githubProxy.serviceListener.port = lib.mkForce 8893; }"]
         for settings, failed in zip(cases, failures(*cases)):
             with self.subTest(settings):
@@ -1505,7 +1416,7 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
 
     def test_never_the_read_listener_or_another_host_listener(self):
         rules = studio("{ }", f"builtins.readFile {SGG_SANDBOX_PF_RULES_FILE}")
-        for port in ("8900", "8899", "8892", "8893", "8895", "8896", "8897", "8898"):
+        for port in ("8900", "8899", "8892", "8893", "8896", "8897", "8898"):
             self.assertNotIn(f"port {port} ", rules)
 
     def config(self, agent, settings="{ }"):
@@ -1603,7 +1514,7 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
                 for d in ("github.com", "api.github.com", "raw.githubusercontent.com", READ_HOSTNAME)
             ],
             "must differ from each other and from modelProxy.port": [
-                f"{{ sggSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}" for p in (8889, 8894, 8892, 8893, 8899, 8900, 8895, 8896, 8897, 8898)
+                f"{{ sggSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}" for p in (8889, 8894, 8892, 8893, 8899, 8900, 8896, 8897, 8898)
             ] + ["{ sggSandboxNetwork.replayProxy.port = lib.mkForce 8900; }", "{ githubProxy.readListener.port = lib.mkForce 8889; }"],
         }
         flat = [(words, settings) for words, settings_list in cases.items() for settings in settings_list]
@@ -1612,45 +1523,31 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
                 self.assertTrue(any(words in m for m in failed), failed)
 
 
-class PlanningLauncher(unittest.TestCase):
-    """`planning.launcher`: the old launcher and the old port forwarder on 8792 go together (durable-pi-workspace#535)."""
+class PlanningPage(unittest.TestCase):
+    """Planning's page on loopback 8792, the VM supervisor's port forwarder (durable-pi-workspace#535): its route and probe."""
 
-    ON = "{ planning.launcher = lib.mkForce true; }"
-    OFF = "{ planning.launcher = lib.mkForce false; }"
-    OLD = ("pi-durable-planning-service", "pi-durable-planning-relay")
     PROBE = 'config.services.monitoring.blackbox.contentProbes.Planning'
 
-    def test_on_by_default_and_off_on_studio_since_the_cut_over(self):
-        self.assertIs(False, studio("{ }", "config.services.pi-durable.planning.launcher"))
-        self.assertIs(True, studio("{ }", '(builtins.getFlake "path:' + str(REPO) + '").darwinConfigurations.studio.options.services.pi-durable.planning.launcher.default'))
-        self.assertEqual(studio(self.OFF, SUMMARY), studio("{ }", SUMMARY))
-        s = studio(self.ON, SUMMARY)
-        for agent in self.OLD:
-            self.assertIn(agent, s["agents"])
-
-    def test_off_removes_both_and_keeps_the_network_brokers_route_and_probe(self):
-        on, off = studio(self.ON, SUMMARY), studio(self.OFF, SUMMARY)
-        self.assertEqual([], off["failed"])
-        self.assertEqual(sorted(set(on["agents"]) - set(self.OLD)), sorted(off["agents"]))
-        for agent in ("pi-durable-forge-broker", "pi-durable-vm-broker", NET_ANCHORS["pi-durable-planning"]):
-            self.assertIn(agent, off["agents"])
-        self.assertEqual(on["system"], off["system"])
-        # Activation unchanged: the planning network's pf anchor and the Serve route to 8792 stay.
+    def test_route_and_probe_reach_8792_and_no_agent_of_this_module_serves_it(self):
         extra = "config.system.activationScripts.extraActivation.text"
-        self.assertEqual(studio(self.ON, extra), studio(self.OFF, extra))
-        self.assertIn(" 8792 http://127.0.0.1:8792;", studio(self.OFF, extra))
-        self.assertEqual(PLANNING_PF_RULES, studio(self.OFF, f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
-        self.assertEqual({"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$"}, studio(self.OFF, self.PROBE))
-        self.assertEqual(studio(self.ON, self.PROBE), studio(self.OFF, self.PROBE))
-        # Nothing of Nix's is left to bind 127.0.0.1:8792: no agent names the old port forwarder's config.
-        programs = studio(self.OFF, f'lib.mapAttrsToList (_: a: toString (a.serviceConfig.ProgramArguments or [ ])) {AGENTS}')
-        self.assertFalse([p for p in programs if "planning-relay.json" in p or "service-vm.js" in p], programs)
+        self.assertIn(" 8792 http://127.0.0.1:8792;", studio("{ }", extra))
+        self.assertEqual({"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$"}, studio("{ }", self.PROBE))
+        # The VM supervisor binds 127.0.0.1:8792 from its own configuration; no agent here starts the service VM or
+        # a port forwarder for planning's page.
+        programs = studio("{ }", f'lib.mapAttrsToList (_: a: toString (a.serviceConfig.ProgramArguments or [ ])) {AGENTS}')
+        self.assertFalse([p for p in programs if "port-forwarder-main.js" in p or "workspaces/planning/" in p], programs)
+
+    def test_no_probe_or_route_without_planning(self):
+        s = studio(f"{{ {NO_PLANNING} }}", SUMMARY)
+        self.assertEqual([], s["failed"])
+        self.assertNotIn("http://127.0.0.1:8792", s["activation"])
+        self.assertIsNone(studio(f"{{ {NO_PLANNING} }}", f"{self.PROBE} or null"))
 
     def test_probe_matches_the_new_services_metrics_after_the_service_series(self):
         # The planning service in its VM opens /metrics with the two series every supervised service exports
         # (durable-pi-workspace packages/foundation/src/service-metrics.ts), then its own (page/http.ts metricsText).
         # Blackbox's regexp is RE2, where (?m) makes ^ and $ match at each line, as Python's re.M does.
-        pattern = studio(self.OFF, self.PROBE)["bodyMatches"]
+        pattern = studio("{ }", self.PROBE)["bodyMatches"]
         body = (
             "# HELP pi_durable_service_build_info The build this service runs.\n"
             "# TYPE pi_durable_service_build_info gauge\n"
@@ -1668,12 +1565,6 @@ class PlanningLauncher(unittest.TestCase):
         self.assertRegex(body, pattern)
         self.assertNotRegex(body.replace("pi_planning_up 1", "pi_planning_up 0"), pattern)
 
-    def test_off_is_inert_without_planning(self):
-        s = studio(f"{{ {NO_PLANNING} planning.launcher = lib.mkForce false; }}", SUMMARY)
-        self.assertEqual([], s["failed"])
-        for agent in self.OLD:
-            self.assertNotIn(agent, s["agents"])
-
 
 class PlanningNodeFirewall(unittest.TestCase):
     """One application firewall exception for the proxies' Node, whichever of its listeners run."""
@@ -1682,7 +1573,7 @@ class PlanningNodeFirewall(unittest.TestCase):
         node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-forge-broker.serviceConfig.ProgramArguments")
         for name, settings in {
             "all": "{ }",
-            "the brokers only": "{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; githubProxy.enable = lib.mkForce false; }",
+            "the forge broker only": "{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; githubProxy.enable = lib.mkForce false; }",
             "the proxies only": f"{{ {NO_PLANNING} }}",
         }.items():
             with self.subTest(name):
@@ -3460,11 +3351,11 @@ class PlanningModelProxy(unittest.TestCase):
 
     OFF = "{ planning.modelProxy = lib.mkForce false; }"
 
-    def test_studio_passes_it_after_the_brokers_and_before_the_relay_port(self):
+    def test_studio_passes_it_after_the_forge_broker_and_before_the_relay_port(self):
         self.assertIs(True, studio("{ }", "config.services.pi-durable.planning.modelProxy"))
         lines = studio("{ }", f"builtins.readFile {PLANNING_PF_RULES_FILE}").splitlines(True)
-        self.assertEqual(PLANNING_MODEL_PROXY_PF_RULE, lines[3])
-        self.assertEqual(WORKSPACE_RELAY_PF_RULE, lines[4])
+        self.assertEqual(PLANNING_MODEL_PROXY_PF_RULE, lines[2])
+        self.assertEqual(WORKSPACE_RELAY_PF_RULE, lines[3])
         # The sandbox anchor is unchanged by it.
         self.assertEqual(STUDIO_PF_RULES, studio("{ }", f"builtins.readFile {PF_RULES}"))
 

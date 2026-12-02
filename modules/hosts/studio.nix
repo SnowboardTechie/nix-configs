@@ -335,16 +335,12 @@
       # ~/.config/pi-durable/forge-broker.json (its `listen.hosts` both
       # gateways). It exits 1 until the file exists; launchd retries.
       forgeBroker.enable = true;
-      # VM broker (durable-pi-workspace#48; OPERATIONS.md §9) on the planning
-      # gateway alone at the default 8895, which must equal `listen.port` in
-      # ~/.config/pi-durable/vm-broker.json. The sandbox anchor never passes it.
-      vmBroker.enable = true;
-      # Planning service in its VM (durable-pi-workspace#48; the planning
-      # runbook §4.1): `container network create --internal --subnet
-      # 192.168.129.0/24 pi-durable-planning`, its gateway and subnets. Like
-      # the sandbox's, the gateway exists only while a VM is attached. pf
-      # confines the network to the two brokers. The relay's loopback port is
-      # the default 8792 (planning-relay.json's default); free tailnet HTTPS
+      # Planning on VMs (durable-pi-workspace#48, #535): `container network
+      # create --internal --subnet 192.168.129.0/24 pi-durable-planning`, its
+      # gateway and subnets. The VM supervisor runs planning's VMs; its port
+      # forwarder for planning's page binds the default loopback 8792. pf
+      # confines the network to the forge broker, the model proxy and the SSH
+      # port forwarders. Free tailnet HTTPS
       # port 8792 (2026-11-10 Serve held 443, 8088, 8092, 8790, 8791, 9090,
       # 9120, 10443, 12345 and 33000; nothing listened on 8792).
       planning = {
@@ -363,12 +359,6 @@
         # for the sampler's VM (durable-pi-workspace#443). The proxy binds it
         # once model-proxy.json's `listen` names 192.168.129.1.
         modelProxy = true;
-        # The old launcher and the old port forwarder on 8792 are off since
-        # the cut-over (durable-pi-workspace#535), so the VM supervisor's port
-        # forwarder for planning's page binds 8792. The network, its pf
-        # anchor, the brokers, the Serve route and the probe stay. Rollback:
-        # true, after the VM supervisor has let go of 8792.
-        launcher = false;
       };
       # Planning's sandbox network (durable-pi-workspace#535): `container
       # network create --internal --subnet 192.168.130.0/24

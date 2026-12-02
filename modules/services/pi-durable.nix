@@ -16,15 +16,14 @@
 # And the replay proxy (durable-pi-workspace#21): a second tinyproxy on the same
 # gateway for the evaluation's replay VMs, whose allowlist holds the package
 # hosts and no GitHub host, so GitHub context comes only from a case's bundle.
-# And planning on VMs (durable-pi-workspace#48): the forge broker (proxies
-# runbook §8) on both networks' gateways at 8894; the VM broker (§9) on the
-# planning service network's gateway alone at 8895; the planning service's
-# launcher and its relay (planning runbook §4.1), the relay's page routed
-# through the same Serve guard; and a second pf anchor that confines the
-# planning service network to those two brokers and any workspace relay ports
-# (the service VM's leg to a sandbox, through a relay on the host). Neither
-# the VM broker's port nor a relay port ever enters the sandbox's anchor, so
-# an agent VM cannot reach them.
+# And planning on VMs (durable-pi-workspace#48, #535): the forge broker (proxies
+# runbook §8) on both networks' gateways at 8894; the planning service network,
+# whose service and sandbox VMs the VM supervisor runs, its page routed from
+# the VM supervisor's port forwarder on loopback through the same Serve guard;
+# and a second pf anchor that confines the planning service network to the
+# forge broker and any workspace relay ports (the SSH port forwarders, the
+# service VM's leg to a sandbox). A relay port never enters the sandbox's
+# anchor, so an agent VM cannot reach it.
 # And planning's sandbox network (durable-pi-workspace#535): a third VM network,
 # for planning's sandbox VMs alone, with a pf anchor that passes it to its own
 # sandbox proxy (a tinyproxy on its gateway) and the Forgejo proxy's port, and
@@ -130,11 +129,11 @@
       # Node 24 satisfies the application's engines (>=22.19.0).
       node = "${pkgs.nodejs-slim_24}/bin/node";
       # Each proxy or broker listening on a gateway needs that one exception.
-      # The planning relay and the supervisor listen on loopback only and need
+      # The supervisor listens on loopback and needs none for that.
       # none. The exception is per binary (socketfilterfw takes a path, never
       # an address), so one covers every address a listener binds.
       nodeListens = cfg.modelProxy.enable || cfg.githubProxy.enable
-        || cfg.forgeBroker.enable || cfg.vmBroker.enable;
+        || cfg.forgeBroker.enable;
 
       # Canonical dotted-quad only (octets 0-255, no leading zeros, whitespace
       # or newline), so a value can never widen or add a tinyproxy directive.
@@ -263,8 +262,7 @@
       # Each port the network may reach on the gateway: tinyproxy's, then the
       # model proxy's, the write proxy's, the replay proxy's and the forge
       # broker's when each runs. Nothing else is passed, so with all four
-      # disabled the anchor is exactly tinyproxy's. Never the VM broker's: an
-      # agent VM on this network must not start VMs (an assertion refuses it).
+      # disabled the anchor is exactly tinyproxy's.
       pfAnchor = "com.apple/100.pi-durable-sgg";
       gatewayPorts = [ cfg.proxy.port ]
         ++ lib.optional cfg.modelProxy.enable cfg.modelProxy.port
@@ -290,13 +288,13 @@
       pfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" pfAnchor "${pfRules}" "/var/run/pi-durable-pf.token" ];
 
       # The planning service network, the same way in its own anchor: the
-      # service VM reaches the forge broker and the VM broker on its gateway,
-      # then each workspace relay port (none by default), and nothing else.
+      # service VM reaches the forge broker on its gateway, then each
+      # workspace relay port (none by default), and nothing else.
       # The same loader keeps it, with its own enable reference, at
       # activation and from its own boot daemon.
       planningPfAnchor = "com.apple/101.pi-durable-planning";
-      planningBrokerPorts = [ cfg.forgeBroker.port cfg.vmBroker.port ];
-      # With `planning.modelProxy`, the model proxy's port after the brokers':
+      planningBrokerPorts = [ cfg.forgeBroker.port ];
+      # With `planning.modelProxy`, the model proxy's port after the forge broker's:
       # a workspace VM on this network (the sampler's) reaches the proxy on
       # this gateway, where model-proxy.json's `listen` binds it too.
       planningPorts = planningBrokerPorts
@@ -314,7 +312,7 @@
       # Planning's sandbox network (durable-pi-workspace#535), the same way in
       # a third anchor: its sandbox VMs reach their sandbox proxy and the
       # Forgejo proxy on their gateway, and nothing else. Never the model
-      # proxy, the VM broker or a workspace relay port (the SSH port
+      # proxy or a workspace relay port (the SSH port
       # forwarders): assertions refuse them. The SSH port forwarders' own
       # connections to a sandbox VM's port 22 go out from this host, which no
       # anchor's `in` rules match.
@@ -367,7 +365,7 @@
       });
       sggSandboxPfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" sggSandboxPfAnchor "${sggSandboxPfRules}" "/var/run/pi-durable-sgg-sandbox-pf.token" ];
       # Ports SGG's sandbox network must never reach on its gateway.
-      sggSandboxNever = [ cfg.modelProxy.port cfg.githubProxy.port cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port cfg.vmBroker.port ]
+      sggSandboxNever = [ cfg.modelProxy.port cfg.githubProxy.port cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port ]
         ++ cfg.sggServiceNetwork.portForwarderPorts;
 
       # pf rules do not survive a restart, and nix-darwin does not re-run
@@ -390,8 +388,8 @@
         StandardErrorPath = log;
       };
 
-      # The pages' loopback ports: the SGG page's, and the sampler's and the
-      # planning relay's when each runs.
+      # The pages' loopback ports: the SGG page's, and the sampler's and
+      # planning's (the VM supervisor's port forwarder) when each runs.
       pagePorts = [ cfg.page.port ]
         ++ lib.optional cfg.sampler.enable cfg.sampler.port
         ++ lib.optional cfg.planning.enable cfg.planning.relayPort;
@@ -869,27 +867,6 @@
           };
         };
 
-        vmBroker = {
-          enable = lib.mkEnableOption ''
-            the VM broker: the planning service starts, drives and stops agent
-            VMs only through it, and it alone runs the `container` CLI for
-            them and writes their grants. It listens on the planning service
-            network's gateway alone (`planning.listenAddress`), so it requires
-            `planning`, and its port is never passed by the sandbox network's
-            anchor. It exits 1 until ~/.config/pi-durable/vm-broker.json
-            exists; see the application's workspaces/proxies/OPERATIONS.md §9
-            before enabling'';
-          port = lib.mkOption {
-            type = lib.types.port;
-            default = 8895;
-            description = ''
-              Port the VM broker listens on at `planning.listenAddress`, which
-              only the planning anchor passes. Must equal `listen.port` in
-              vm-broker.json.
-            '';
-          };
-        };
-
         planning = {
           network = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
@@ -904,19 +881,18 @@
             '';
           };
           enable = lib.mkEnableOption ''
-            the planning service in its VM: the launcher that runs it on the
-            planning service network, the relay that carries its page from
-            loopback to the VM's published socket, and the pf anchor that
-            confines that network to the forge broker and the VM broker. It
-            requires both brokers; see the application's
-            workspaces/planning/OPERATIONS.md §4.1 before enabling'';
+            the host side of planning on VMs: the pf anchor that confines the
+            planning service network to the forge broker (and any workspace
+            relay ports), the Serve route to its page and the page's content
+            probe. The VM supervisor runs the service VM and relays its page
+            to loopback `relayPort`. It requires the forge broker'';
           listenAddress = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
             description = ''
               Gateway IPv4 address of the planning service network
-              (`container network create --internal`), where the brokers
-              listen for the service VM. Required with `enable`; never the
+              (`container network create --internal`), where the forge broker
+              listens for the service VM. Required with `enable`; never the
               sandbox network's.
             '';
           };
@@ -925,7 +901,7 @@
             default = [ ];
             description = ''
               Addresses or CIDR ranges of the planning service network: its
-              subnet. pf passes them to the brokers and refuses them
+              subnet. pf passes them to the forge broker and refuses them
               everything else.
             '';
           };
@@ -941,7 +917,7 @@
           relayPort = lib.mkOption {
             type = lib.types.port;
             default = 8792;
-            description = "Loopback port of the relay to the service's page. Must equal `listen.port` in planning-relay.json (its default, 8792).";
+            description = "Loopback port of the VM supervisor's port forwarder for planning's page, which the Serve route and the content probe reach (8792).";
           };
           workspaceRelayPorts = lib.mkOption {
             type = lib.types.listOf lib.types.port;
@@ -951,40 +927,24 @@
               Ports on the planning service network's gateway
               (`listenAddress`) that its VMs may reach for workspace relays:
               the host relays that carry a service VM to a sandbox VM. The
-              planning anchor passes each as it passes the brokers' ports.
+              planning anchor passes each as it passes the forge broker's port.
               Never passed by the sandbox network's anchor, so a sandbox has
-              no path to a relay. Empty: the anchor is the brokers' alone.
+              no path to a relay. Empty: the anchor is the forge broker's alone.
             '';
           };
           modelProxy = lib.mkEnableOption ''
             the planning service network's pass to the model proxy: its
             anchor passes `allowedClients` to `listenAddress` at
-            `modelProxy.port`, after the brokers' ports, so a workspace VM on
+            `modelProxy.port`, after the forge broker's port, so a workspace VM on
             this network reaches the proxy on this gateway. The proxy binds
             it once model-proxy.json's `listen` names this gateway. Requires
             `modelProxy.enable` and `planning.enable`'';
-          launcher = lib.mkOption {
-            type = lib.types.bool;
-            default = true;
-            description = ''
-              Whether the host runs the old planning launcher
-              (`org.nixos.pi-durable-planning-service`) and the old port
-              forwarder on loopback `relayPort` (`org.nixos.pi-durable-planning-relay`),
-              together (durable-pi-workspace#535). False removes both agents
-              alone, so nothing of Nix's binds `127.0.0.1:relayPort` and the VM
-              supervisor's port forwarder for planning's page can bind it.
-              The planning network, its anchor VM, its pf anchor, the Forgejo
-              proxy, the old planning VM supervisor (`vmBroker`), the Serve
-              route and the `Planning` content probe all stay. With `enable`
-              off it changes nothing.
-            '';
-          };
           tailscaleHttpsPort = lib.mkOption {
             type = lib.types.nullOr lib.types.port;
             default = null;
             description = ''
               Tailnet-only HTTPS port that Tailscale Serve forwards to the
-              relay. Null: no route. Activation refuses a port that already
+              VM supervisor's port forwarder on `relayPort`. Null: no route. Activation refuses a port that already
               serves another route.
             '';
           };
@@ -1585,64 +1545,16 @@
           };
         })
 
-        # The VM broker: the planning service's one way to start agent VMs.
-        # It listens on the planning service network's gateway alone; the
-        # sandbox network's anchor never passes its port, so an agent VM
-        # cannot start another. Without vm-broker.json, `run` exits 1 and
-        # KeepAlive retries it at launchd's throttle.
-        (lib.mkIf cfg.vmBroker.enable {
-          assertions = [
-            {
-              assertion = cfg.planning.enable;
-              message = "services.pi-durable.vmBroker requires services.pi-durable.planning: it listens on the planning service network's gateway, and only the planning pf anchor confines that network";
-            }
-            {
-              assertion = !lib.elem cfg.vmBroker.port gatewayPorts;
-              message = "services.pi-durable.vmBroker.port must never be passed by the sandbox network's pf anchor (proxy.port, modelProxy.port, githubProxy.port, replayProxy.port and forgeBroker.port): an agent VM must not reach the VM broker";
-            }
-            {
-              assertion = !lib.elem cfg.vmBroker.port pagePorts;
-              message = "services.pi-durable.vmBroker.port must differ from the pages' ports (page.port, sampler.port and planning.relayPort)";
-            }
-          ];
-
-          launchd.user.agents.pi-durable-vm-broker.serviceConfig = {
-            ProgramArguments = [
-              node
-              "${checkout}/dist/workspaces/proxies/src/planning-vm-supervisor-main.js"
-              "run"
-              "--config"
-              "${home}/.config/pi-durable/vm-broker.json"
-            ];
-            # HOME for its config, grants and records. PATH: Nix's git first
-            # (a builder's commit-msg hook, the clone on a volume), then the
-            # system directories for Apple's `container` CLI, which its config
-            # names as `container` (/usr/local/bin) and is not in Nix. No
-            # secret: it writes grants, never a token.
-            EnvironmentVariables = {
-              HOME = home;
-              PATH = "${lib.makeBinPath [ pkgs.git ]}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-            };
-            RunAtLoad = true;
-            KeepAlive = true;
-            # SIGTERM removes its VMs (within 10 s) before it exits.
-            ExitTimeOut = 30;
-            StandardOutPath = "/tmp/pi-durable-vm-broker.log";
-            StandardErrorPath = "/tmp/pi-durable-vm-broker.error.log";
-          };
-        })
-
-        # The planning service in its VM: the launcher (the only host code
-        # that starts the service VM), the relay from loopback to the VM's
-        # published socket, the planning network's pf anchor, and the relay's
-        # Serve route. It needs both brokers: the service fetches through the
-        # forge broker and starts agents through the VM broker.
+        # The host side of planning on VMs: the planning network's pf anchor,
+        # the content probe and the Serve route to the VM supervisor's port
+        # forwarder for its page. The VM supervisor starts the service VM;
+        # the service fetches and pushes through the forge broker.
         (lib.mkIf cfg.planning.enable (lib.mkMerge [
           {
             assertions = [
               {
-                assertion = cfg.enable && cfg.forgeBroker.enable && cfg.vmBroker.enable;
-                message = "services.pi-durable.planning requires services.pi-durable.enable, forgeBroker and vmBroker: the service VM fetches through the forge broker and starts agent VMs through the VM broker";
+                assertion = cfg.enable && cfg.forgeBroker.enable;
+                message = "services.pi-durable.planning requires services.pi-durable.enable and forgeBroker: the service VM fetches and pushes through the forge broker";
               }
               {
                 assertion = cfg.planning.listenAddress != null && isAddress cfg.planning.listenAddress;
@@ -1673,7 +1585,7 @@
               {
                 assertion = !lib.any (port: lib.elem port planningBrokerPorts) cfg.planning.workspaceRelayPorts
                   && lib.allUnique cfg.planning.workspaceRelayPorts;
-                message = "services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway (forgeBroker.port, vmBroker.port and each other)";
+                message = "services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway (forgeBroker.port and each other)";
               }
               {
                 assertion = cfg.planning.tailscaleHttpsPort == null || config.services.tailscale.enable;
@@ -1699,64 +1611,8 @@
               pfBootDaemon planningPfLoader "/var/log/pi-durable-planning-pf.log";
           }
 
-          # The old launcher and the old port forwarder on 8792, together
-          # (`planning.launcher`, durable-pi-workspace#535). Turning them off
-          # frees 127.0.0.1:relayPort for the VM supervisor's port forwarder
-          # and stops the old service VM (the launcher's SIGTERM removes it,
-          # its volume kept); everything else in this block stays.
-          (lib.mkIf cfg.planning.launcher {
-            # Attached to the service VM: it ends when the VM does (exit 1,
-            # for launchd to start a fresh one) and reconciles any VM and
-            # grant left before starting anew. Without
-            # planning-service-vm.json, `run` exits 1 and KeepAlive retries it.
-            launchd.user.agents.pi-durable-planning-service.serviceConfig = {
-              ProgramArguments = [
-                node
-                "${checkout}/dist/workspaces/planning/src/service-vm.js"
-                "run"
-                "--config"
-                "${home}/.config/pi-durable/planning-service-vm.json"
-              ];
-              # HOME for its config, grant store and state. PATH: the system
-              # directories only, for Apple's `container` CLI (/usr/local/bin),
-              # the one program it runs. No secret: the grant's placeholder
-              # goes to the CLI by environment, never into this plist.
-              EnvironmentVariables = {
-                HOME = home;
-                PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-              };
-              RunAtLoad = true;
-              KeepAlive = true;
-              # SIGTERM stops the attached CLI (SIGKILL after 10 s), then
-              # removes the VM, confirmed, and deletes its grant.
-              ExitTimeOut = 60;
-              StandardOutPath = "/tmp/pi-durable-planning-service.log";
-              StandardErrorPath = "/tmp/pi-durable-planning-service.error.log";
-            };
-
-            # Bytes only, from 127.0.0.1:relayPort to the service VM's
-            # published socket; while the socket is absent it closes each
-            # connection. A port it can't bind exits 1, for launchd to retry.
-            launchd.user.agents.pi-durable-planning-relay.serviceConfig = {
-              ProgramArguments = [
-                node
-                "${checkout}/dist/workspaces/proxies/src/port-forwarder-main.js"
-                "run"
-                "--config"
-                "${home}/.config/pi-durable/planning-relay.json"
-              ];
-              # HOME only: it finds its config and state under it and runs no
-              # other program. No secret.
-              EnvironmentVariables.HOME = home;
-              RunAtLoad = true;
-              KeepAlive = true;
-              StandardOutPath = "/tmp/pi-durable-planning-relay.log";
-              StandardErrorPath = "/tmp/pi-durable-planning-relay.error.log";
-            };
-          })
-
-          # The relay's /metrics needs no login; a serving planning service
-          # reports itself up.
+          # Planning's /metrics, through the VM supervisor's port forwarder,
+          # needs no login; a serving planning service reports itself up.
           (lib.optionalAttrs (options.services ? monitoring) {
             services.monitoring.blackbox.contentProbes.Planning = {
               url = "http://127.0.0.1:${toString cfg.planning.relayPort}/metrics";
@@ -1809,9 +1665,9 @@
             {
               # Its port is the anchor's only pass besides the Forgejo proxy's,
               # so it must never be one this network must not reach.
-              assertion = !lib.elem cfg.planningSandbox.sandboxProxy.port ([ cfg.forgeBroker.port cfg.modelProxy.port cfg.vmBroker.port ]
+              assertion = !lib.elem cfg.planningSandbox.sandboxProxy.port ([ cfg.forgeBroker.port cfg.modelProxy.port ]
                 ++ cfg.planning.workspaceRelayPorts);
-              message = "services.pi-durable.planningSandbox.sandboxProxy.port must differ from forgeBroker.port, modelProxy.port, vmBroker.port and planning.workspaceRelayPorts: the network reaches its sandbox proxy and the Forgejo proxy, and never the model proxy, the VM broker or a port forwarder";
+              message = "services.pi-durable.planningSandbox.sandboxProxy.port must differ from forgeBroker.port, modelProxy.port and planning.workspaceRelayPorts: the network reaches its sandbox proxy and the Forgejo proxy, and never the model proxy or a port forwarder";
             }
           ];
 
@@ -1873,8 +1729,8 @@
               # The anchor passes exactly these; one listed twice, or a
               # port forwarder on a host proxy's port, is a mistake.
               assertion = lib.allUnique sggServicePorts
-                && !lib.any (port: lib.elem port sggServicePorts) [ cfg.proxy.port cfg.githubProxy.port cfg.githubProxy.readListener.port cfg.vmBroker.port cfg.replayProxy.port ];
-              message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once, and never a sandbox proxy's, the push route's (githubProxy.port), the read listener's, the VM broker's or the replay proxy's port";
+                && !lib.any (port: lib.elem port sggServicePorts) [ cfg.proxy.port cfg.githubProxy.port cfg.githubProxy.readListener.port cfg.replayProxy.port ];
+              message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once, and never a sandbox proxy's, the push route's (githubProxy.port), the read listener's or the replay proxy's port";
             }
           ];
 
@@ -1940,7 +1796,7 @@
               # The anchor's passes, once each, and never a port this
               # network must not reach (the read listener's included).
               assertion = lib.allUnique sggSandboxPorts && !lib.any (port: lib.elem port sggSandboxNever) sggSandboxPorts;
-              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port and forgeBroker.port must differ from each other and from modelProxy.port, githubProxy.port (the push route), githubProxy.serviceListener.port, githubProxy.readListener.port, vmBroker.port and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies and the Forgejo proxy, and nothing else";
+              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port and forgeBroker.port must differ from each other and from modelProxy.port, githubProxy.port (the push route), githubProxy.serviceListener.port, githubProxy.readListener.port and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies and the Forgejo proxy, and nothing else";
             }
           ];
 
@@ -1989,8 +1845,8 @@
         })
 
         # The workspace supervisor (proxies runbook §11). On the proxies' Nix
-        # Node, as the planning relay is: like the relay it listens on loopback
-        # only (each workspace's page relay), so it needs no firewall
+        # Node. Its page relays listen on loopback only (each workspace's
+        # page, planning's on `planning.relayPort`), so it needs no firewall
         # exception, and a store path is never re-pinned (restarted) by
         # base/homebrew.nix on every activation, as the Homebrew-node agents
         # are. Its VMs are detached and a new supervisor adopts them, so a
