@@ -194,7 +194,7 @@ write_metrics() {
     echo "# HELP pi_durable_net_anchor_up 1 while the VM network's anchor VM is running (adopted or started), else 0."
     echo "# TYPE pi_durable_net_anchor_up gauge"
     echo "pi_durable_net_anchor_up{network=\"$network\"} $1"
-    echo "# HELP pi_durable_net_anchor_gateway_present 1 while the VM network's gateway ($gateway) is on a host interface, else 0."
+    echo "# HELP pi_durable_net_anchor_gateway_present 1 while the VM network's gateway is on a host interface, else 0."
     echo "# TYPE pi_durable_net_anchor_gateway_present gauge"
     echo "pi_durable_net_anchor_gateway_present{network=\"$network\"} $present_now"
     echo "# HELP pi_durable_net_anchor_runs_since_boot Anchor VMs started since the host booted (adoptions not counted); above 1, the network's bridge went down in between."

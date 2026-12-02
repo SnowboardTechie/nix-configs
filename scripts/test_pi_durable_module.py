@@ -2414,6 +2414,7 @@ class NetAnchorScript(unittest.TestCase):
     lets it continue (`step`) or signals it.
     """
 
+    NETWORK = "pi-durable-sgg"
     NAME = "net-anchor-pi-durable-sgg"
     LABEL = '{network="pi-durable-sgg"}'
     GATEWAY = "192.168.128.1"
@@ -2494,7 +2495,7 @@ exec /bin/sleep "$@"
         bin_dir.mkdir(exist_ok=True)
         files = {
             "container": cls.FAKE.format(python=sys.executable, state=str(state), name=cls.NAME,
-                                         metrics=str(tmp / "metrics" / "net-anchor-pi-durable-sgg.prom")),
+                                         metrics=str(tmp / "metrics" / f"net-anchor-{cls.NETWORK}.prom")),
             "ifconfig": cls.IFCONFIG.format(addresses=state / "addresses"),
             "sleep": cls.SLEEP.format(controlled=cls.CONTROLLED, ready=state / "ready", go=state / "go"),
         }
@@ -2514,7 +2515,7 @@ exec /bin/sleep "$@"
 
     @classmethod
     def command(cls, tmp, earlier=()):
-        return ["/bin/sh", str(NET_ANCHOR_SCRIPT), "pi-durable-sgg", NET_ANCHOR_IMAGE, str(tmp / "metrics"), cls.GATEWAY, *earlier]
+        return ["/bin/sh", str(NET_ANCHOR_SCRIPT), cls.NETWORK, NET_ANCHOR_IMAGE, str(tmp / "metrics"), cls.GATEWAY, *earlier]
 
     @classmethod
     def run_script(cls, tmp, timeout=60, env=None, earlier=(), **kwargs):
@@ -2583,7 +2584,26 @@ exec /bin/sleep "$@"
 
     @classmethod
     def metrics(cls, tmp):
-        return cls.parse((tmp / "metrics" / "net-anchor-pi-durable-sgg.prom").read_text())
+        return cls.parse((tmp / "metrics" / f"net-anchor-{cls.NETWORK}.prom").read_text())
+
+    def test_help_and_type_lines_are_the_same_for_every_network(self):
+        # node_exporter's textfile collector reads every network's file into one family per metric, and refuses
+        # them all (node_textfile_scrape_error 1) when two files give the same metric different HELP or TYPE text.
+        comments = {}
+        for network, (gateway, *earlier) in NET_ANCHOR_GATEWAYS.items():
+            as_network = type("AsNetwork", (NetAnchorScript,), {
+                "NETWORK": network, "NAME": f"net-anchor-{network}", "LABEL": f'{{network="{network}"}}', "GATEWAY": gateway})
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                run = as_network.run_script(tmp, earlier=earlier, addresses=[gateway, *earlier])
+                self.assertEqual(1, run.returncode, run.stdout + run.stderr)
+                text = (tmp / "metrics" / f"net-anchor-{network}.prom").read_text()
+            self.assertIn(f'pi_durable_net_anchor_up{{network="{network}"}} 0', text)
+            comments[network] = [line for line in text.splitlines() if line.startswith("#")]
+        self.assertEqual(10, len(comments["pi-durable-sgg"]))
+        for network, lines in comments.items():
+            with self.subTest(network):
+                self.assertEqual(comments["pi-durable-sgg"], lines)
 
     def calls(self, tmp, verb=None):
         calls = self.state(tmp, "calls")
