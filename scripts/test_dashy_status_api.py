@@ -398,7 +398,9 @@ class StudioWiringTest(unittest.TestCase):
         # A page's link, like its probe, exists only while its service runs.
         for setting, gone in (
             ("sampler.enable = lib.mkForce false;", "Claude usage"),
-            ("forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false;", "Planning"),
+            ("forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false;"
+             " planningSandbox.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false;"
+             " sggSandboxNetwork.enable = lib.mkForce false;", "Planning"),
             ("planning.tailscaleHttpsPort = lib.mkForce null;", "Planning"),
         ):
             with self.subTest(gone=gone, setting=setting):
