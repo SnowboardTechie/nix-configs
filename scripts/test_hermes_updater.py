@@ -639,6 +639,63 @@ class NixUpdaterTests(unittest.TestCase):
         self.assertLess(script.index("--plan-json"), script.index("Hermes backend healthy"))
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
+    def test_health_verification_rejects_degraded_gateway_platforms(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        script = generated_updater()
+        [health] = [body for body in re.findall(r"<<'PY'\n(.*?)\nPY", script, re.S)
+                    if "Hermes backend healthy" in body]
+        payload = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/status"
+            with tempfile.TemporaryDirectory() as directory:
+                stamp = Path(directory) / "install-stamp.json"
+                stamp.write_text(json.dumps({"baseVersion": "0.23.6"}))
+                env = {**os.environ, "HERMES_HEALTH_ATTEMPTS": "1"}
+
+                payload.clear()
+                payload.update({
+                    "version": "0.23.6",
+                    "gateway_state": "running",
+                    "components": {"platforms": {"status": "degraded", "configured": 1, "connected": 0}},
+                    "gateway_platforms": {"matrix": {"state": "fatal", "error_code": "adapter_unavailable"}},
+                })
+                bad = subprocess.run([sys.executable, "-I", "-B", "-", url, "gateway", str(stamp)],
+                                     input=health, text=True, capture_output=True, env=env)
+                self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+                self.assertIn("matrix=fatal(adapter_unavailable)", bad.stderr)
+
+                payload.clear()
+                payload.update({
+                    "version": "0.23.6",
+                    "gateway_state": "running",
+                    "components": {"platforms": {"status": "ok", "configured": 1, "connected": 1}},
+                    "gateway_platforms": {"matrix": {"state": "connected"}},
+                })
+                good = subprocess.run([sys.executable, "-I", "-B", "-", url, "gateway", str(stamp)],
+                                      input=health, text=True, capture_output=True, env=env)
+                self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+                self.assertIn("Hermes backend healthy", good.stdout)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

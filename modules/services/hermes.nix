@@ -462,6 +462,7 @@
           install_stamp=${lib.escapeShellArg "${installDirectory}/install-stamp.json"}
           as_user /usr/bin/python3 - ${lib.escapeShellArg healthUrl} ${if requireGateway || gatewayServiceLabel != null then "gateway" else "no-gateway"} "$install_stamp" <<'PY'
           import json
+          import os
           import sys
           import time
           import urllib.request
@@ -472,20 +473,35 @@
               raise SystemExit(f"No baseVersion in {sys.argv[3]}")
           url = sys.argv[1]
           require_gateway = sys.argv[2] == "gateway"
+          attempts = int(os.environ.get("HERMES_HEALTH_ATTEMPTS", "60"))
           error = None
-          for _ in range(60):
+          for _ in range(attempts):
               try:
                   with urllib.request.urlopen(url, timeout=5) as response:
                       status = json.load(response)
                   actual = str(status.get("version", ""))
                   gateway_state = status.get("gateway_state")
-                  if actual == expected and (not require_gateway or gateway_state == "running"):
+                  platforms = (status.get("components") or {}).get("platforms") or {}
+                  gateway_platforms = status.get("gateway_platforms") or {}
+                  bad_platforms = [
+                      f"{name}={info.get('state') or 'unknown'}"
+                      + (f"({info['error_code']})" if info.get("error_code") else "")
+                      for name, info in sorted(gateway_platforms.items())
+                      if isinstance(info, dict) and info.get("state") != "connected"
+                  ]
+                  platforms_ok = (not require_gateway) or (
+                      platforms.get("status", "ok") == "ok" and not bad_platforms
+                  )
+                  if actual == expected and (not require_gateway or (gateway_state == "running" and platforms_ok)):
                       print(f"Hermes backend healthy at {url} (v{actual}, gateway {gateway_state})")
                       raise SystemExit(0)
                   if actual != expected:
                       error = f"running v{actual or 'unknown'}, expected v{expected}"
-                  else:
+                  elif gateway_state != "running":
                       error = f"gateway state {gateway_state!r}, expected 'running'"
+                  else:
+                      detail = ", ".join(bad_platforms) or f"platforms={platforms.get('status')!r}"
+                      error = f"gateway platforms degraded: {detail}"
               except Exception as exc:
                   error = str(exc)
               time.sleep(1)
@@ -1103,6 +1119,21 @@
             bodyMatches = "\"auth_required\":\\s*true";
           };
         }))
+
+        # Each headless instance that runs both serve and gateway exposes its
+        # overall status on loopback without login. Probing "overall":"ok" catches
+        # a degraded gateway platform (such as Matrix losing its native deps after
+        # an update) and fires ServiceDown within minutes.
+        (lib.optionalAttrs (options.services ? monitoring) {
+          services.monitoring.blackbox.contentProbes = lib.mapAttrs'
+            (name: instance:
+              lib.nameValuePair "Hermes ${name}" {
+                url = "http://${instance.serve.host}:${toString instance.serve.port}/api/status";
+                bodyMatches = "\"overall\":\\s*\"ok\"";
+              })
+            (lib.filterAttrs (_: instance: instance.serve.enable && instance.gateway.enable)
+              enabledHeadlessInstances);
+        })
 
         (lib.mkIf cfg.dashboard.enable {
           launchd.user.agents.hermes-dashboard = {

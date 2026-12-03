@@ -39,6 +39,8 @@ STUDIO_PROBES = {
     # Through Tailscale Serve and the tunnel, the addresses people open.
     "Hermes Dashboard": ("https://bryans-mac-studio.tail5ba690.ts.net/api/status",
                          '{"version":"0.23.1","auth_required":true,"gateway_running":true}'),
+    "Hermes traci": ("http://127.0.0.1:9120/api/status",
+                     '{"version":"0.23.6","gateway_state":"running","overall":"ok"}'),
     "Open WebUI": ("https://ai.thompson.codes/health", '{"status":true}'),
     "Grafana": ("http://127.0.0.1:33000/api/health",
                 '{\n  "database": "ok",\n  "version": "13.3.0"\n}'),
@@ -68,6 +70,7 @@ WRONG_BODIES = {
     "SGG pre-review, old name only": "# TYPE sgg_intake_cycles_total counter\nsgg_intake_cycles_total 42\n",
     "Claude usage": "# HELP pi_durable_sampler_readings_total x\n",
     "Hermes Dashboard": '{"auth_required":false}',
+    "Hermes traci": '{"overall":"degraded","gateway_platforms":{"matrix":{"state":"fatal"}}}',
     "Open WebUI": '{"status":false}',
     "Grafana": '{"database": "failing"}',
     "Prometheus": "Service Unavailable",
@@ -169,6 +172,7 @@ class Wiring(unittest.TestCase):
             ("{ services.open-webui.enable = lib.mkForce false; }", "Open WebUI"),
             ("{ services.syncthing.enable = lib.mkForce false; }", "Syncthing"),
             ("{ services.hermes.dashboard.enable = lib.mkForce false; }", "Hermes Dashboard"),
+            ("{ services.hermes.headlessInstances.traci.gateway.enable = lib.mkForce false; }", "Hermes traci"),
             ("{ services.monitoring.alertEmail = lib.mkForce null; services.monitoring.alertWebhook = lib.mkForce null; }",
              "Alertmanager"),
         ):
