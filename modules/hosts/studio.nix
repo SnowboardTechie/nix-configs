@@ -283,6 +283,15 @@
     # its own gates are recorded; see modules/services/AGENTS.md.
     services.pi-durable = {
       enable = true;
+      # SGG's cut-over (durable-pi-workspace#555, step 4): the host SGG
+      # service's agent is gone; SGG runs in its VMs under the VM supervisor,
+      # whose port forwarder serves the page on the same loopback 8790, so the
+      # Serve route on 8790 and the `SGG pre-review` probe stay. The sandbox
+      # network's anchor no longer passes the model proxy (8892) or the push
+      # listener (8893): it keeps tinyproxy, the replay proxy and the Forgejo
+      # proxy for the host's leftovers until they are deleted. No rollback
+      # from here (the slice plan's "The rollback").
+      hostAgent = false;
       # `container network create --internal pi-durable-sgg`: its gateway and
       # subnets. The gateway exists only while a VM is attached; tinyproxy
       # retries until the first one, then keeps its socket across VM churn.
@@ -383,8 +392,8 @@
       # SSH port forwarders for SGG's sandbox VMs (8896 pi-sgg-work, 8897
       # pi-sgg-judge, 8898 pi-sgg-replay for its window), and nothing else.
       # Each host proxy binds 192.168.131.1 once its config's `listen` names
-      # it. The existing `pi-durable-sgg` network is the host SGG service's
-      # and stays as it is until the cut-over.
+      # it. The existing `pi-durable-sgg` network was the host SGG service's;
+      # since the cut-over it serves only the host's leftovers.
       sggServiceNetwork = {
         enable = true;
         network = "pi-durable-sgg-service";

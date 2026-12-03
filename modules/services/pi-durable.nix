@@ -9,7 +9,12 @@
 # #443): one agent on the same Node that starts each workspace's VMs from its
 # definition, detached, and relays its page on loopback; its metrics files and
 # alerts. With `sampler.hostAgent` off, the host sampler's agent goes while its
-# page's route, probe, scrape and alerts stay, for the supervisor's relay.
+# page's route, probe, scrape and alerts stay, for the supervisor's relay. With
+# `hostAgent` off (SGG's cut-over, durable-pi-workspace#555), the host SGG
+# service's agent goes while its page's route and probe stay, for the VM
+# supervisor's port forwarder on the same loopback port, and the sandbox
+# anchor stops passing the model proxy and the push listener, which serve
+# SGG's VMs on their own networks' anchors.
 # And the GitHub write proxy (the same runbook, §7): its agent on the same Node,
 # with Nix's git and openssh on its PATH, and its gateway port (8893: case VMs'
 # pushes and signature requests) in the pf anchor, sharing that exception.
@@ -269,6 +274,17 @@
         ++ lib.optional cfg.githubProxy.enable cfg.githubProxy.port
         ++ lib.optional cfg.replayProxy.enable cfg.replayProxy.port
         ++ lib.optional cfg.forgeBroker.enable cfg.forgeBroker.port;
+      # Without the host SGG service (`hostAgent` off, SGG's cut-over) the
+      # anchor passes neither the model proxy's nor the write proxy's port:
+      # both still run and serve SGG's VMs through SGG's service and sandbox
+      # anchors, and this network keeps only the host's leftovers (tinyproxy,
+      # the replay proxy, the forge broker). Assertions still treat every
+      # port in `gatewayPorts` as taken, since each has a listener.
+      sandboxPfPorts = [ cfg.proxy.port ]
+        ++ lib.optional (cfg.modelProxy.enable && cfg.hostAgent) cfg.modelProxy.port
+        ++ lib.optional (cfg.githubProxy.enable && cfg.hostAgent) cfg.githubProxy.port
+        ++ lib.optional cfg.replayProxy.enable cfg.replayProxy.port
+        ++ lib.optional cfg.forgeBroker.enable cfg.forgeBroker.port;
       # One network's confinement: its clients reach `address` at `ports` and
       # nothing else on any interface but lo0, and link-local IPv6 is refused
       # on every bridge vmnet may use.
@@ -282,7 +298,7 @@
         title = "Pi Durable SGG sandbox isolation";
         clients = cfg.proxy.allowedClients;
         address = cfg.proxy.listenAddress;
-        ports = gatewayPorts;
+        ports = sandboxPfPorts;
         inherit (cfg.proxy) ipv6Subnet;
       });
       pfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" pfAnchor "${pfRules}" "/var/run/pi-durable-pf.token" ];
@@ -673,6 +689,22 @@
         enable = lib.mkEnableOption ''
           the Pi Durable SGG pre-review agent. It starts paused and
           uncommissioned; see the application's OPERATIONS.md before enabling'';
+
+        hostAgent = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Whether the host runs the SGG service's launchd agent
+            (`org.nixos.pi-durable-sgg`). False (SGG's cut-over,
+            durable-pi-workspace#555) removes that agent and takes the model
+            proxy's and the write proxy's ports out of the sandbox network's
+            pf anchor; with `enable`, the page's Serve route on
+            `page.tailscaleHttpsPort` and the `SGG pre-review` content probe
+            stay, since the VM supervisor's port forwarder serves SGG's
+            service VM on the same loopback `page.port`. The host proxies,
+            the sandbox proxy and its anchor stay.
+          '';
+        };
 
         page = {
           port = lib.mkOption {
@@ -1277,7 +1309,13 @@
                 message = "services.pi-durable.proxy.allowedDomains takes exact lowercase hostnames, no wildcards";
               }
             ];
+          }
 
+          # `hostAgent = false` removes this agent (and takes the model
+          # proxy's and write proxy's ports out of the sandbox anchor): the route
+          # and probe below stay for the VM supervisor's port forwarder, which
+          # serves SGG's service VM on the same loopback `page.port`.
+          (lib.mkIf cfg.hostAgent {
             launchd.user.agents.pi-durable-sgg.serviceConfig = {
               ProgramArguments = [
                 "${config.homebrew.prefix}/bin/node"
@@ -1294,7 +1332,7 @@
               StandardOutPath = "/tmp/pi-durable-sgg.log";
               StandardErrorPath = "/tmp/pi-durable-sgg.error.log";
             };
-          }
+          })
 
           (lib.mkIf (cfg.proxy.listenAddress != null) {
             assertions = [
@@ -1342,7 +1380,9 @@
           })
 
           # The page's /metrics answers on loopback without its Tailscale
-          # login; a live service exports its PR polling cycle counter.
+          # login; a live service exports its PR polling cycle counter. With
+          # `hostAgent` off the same URL reaches SGG's service VM through the
+          # VM supervisor's port forwarder.
           (lib.optionalAttrs (options.services ? monitoring) {
             services.monitoring.blackbox.contentProbes."SGG pre-review" = {
               url = "http://127.0.0.1:${toString cfg.page.port}/metrics";

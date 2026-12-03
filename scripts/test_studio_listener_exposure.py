@@ -163,6 +163,20 @@ class DashyListenerTests(unittest.TestCase):
             [(link["title"], link["url"], link["statusName"]) for link in links],
         )
 
+    def test_sgg_page_is_served_by_the_vm_supervisor_since_the_cut_over(self):
+        # SGG's cut-over (durable-pi-workspace#555): no host agent binds 8790;
+        # the VM supervisor's port forwarder does, on loopback, and the route,
+        # the probe and the link above stay on it.
+        self.assertFalse(nix_eval_json(f"{STUDIO}.services.pi-durable.hostAgent"))
+        agents = nix_eval_json(f"{STUDIO}.launchd.user.agents")
+        self.assertNotIn("pi-durable-sgg", agents)
+        self.assertIn("pi-durable-supervisor", agents)
+        self.assertEqual(
+            {"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total"},
+            nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."SGG pre-review"'),
+        )
+        self.assertIn("8790 http://127.0.0.1:8790", activation())
+
 
 class ArtifactShelfListenerTests(unittest.TestCase):
     def caddy_config(self):

@@ -238,8 +238,11 @@ class Command(unittest.TestCase):
     def test_pi_durable_agents_find_it(self):
         # The SGG service and the sampler hand their own PATH to the command
         # (packages/foundation/src/notify.ts passes PATH, HOME and PI_BOTS_*).
+        # Studio runs neither host agent since their cut-overs
+        # (durable-pi-workspace#443, #555), so both are turned back on here.
         paths = studio("""map (a: a.serviceConfig.EnvironmentVariables.PATH)
-          [ config.launchd.user.agents.pi-durable-sgg config.launchd.user.agents.pi-durable-sampler ]""")
+          [ config.launchd.user.agents.pi-durable-sgg config.launchd.user.agents.pi-durable-sampler ]""",
+                       "{ services.pi-durable = { hostAgent = lib.mkForce true; sampler.hostAgent = lib.mkForce true; }; }")
         for path in paths:
             self.assertIn("/run/current-system/sw/bin", path.split(":"))
 

@@ -34,10 +34,13 @@ BRIDGES = [f"bridge{n}" for n in range(100, 116)]
 WRITE_PROXY_PF_RULE = "pass in quick inet proto tcp from { 192.168.128.0/24 } to 192.168.128.1 port 8893 flags S/SA keep state\n"
 REPLAY_PROXY_PF_RULE = "pass in quick inet proto tcp from { 192.168.128.0/24 } to 192.168.128.1 port 8889 flags S/SA keep state\n"
 FORGE_BROKER_PF_RULE = "pass in quick inet proto tcp from { 192.168.128.0/24 } to 192.168.128.1 port 8894 flags S/SA keep state\n"
-STUDIO_PF_RULES = (
+MODEL_PROXY_PF_RULE = "pass in quick inet proto tcp from { 192.168.128.0/24 } to 192.168.128.1 port 8892 flags S/SA keep state\n"
+# The anchor while the host SGG service runs (`hostAgent = true`, before SGG's
+# cut-over, durable-pi-workspace#555).
+HOST_SGG_PF_RULES = (
     "# Pi Durable SGG sandbox isolation: nix-configs modules/services/pi-durable.nix\n"
     "pass in quick inet proto tcp from { 192.168.128.0/24 } to 192.168.128.1 port 8888 flags S/SA keep state\n"
-    "pass in quick inet proto tcp from { 192.168.128.0/24 } to 192.168.128.1 port 8892 flags S/SA keep state\n"
+    + MODEL_PROXY_PF_RULE
     + WRITE_PROXY_PF_RULE
     + REPLAY_PROXY_PF_RULE
     + FORGE_BROKER_PF_RULE +
@@ -45,6 +48,14 @@ STUDIO_PF_RULES = (
     "block return in quick on ! lo0 inet6 from fd85:1c07:74fb:2dc7::/64 to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
 )
+# Studio's anchor since SGG's cut-over (`hostAgent = false`): the model proxy
+# and the push listener serve SGG's VMs through SGG's service and sandbox
+# anchors, so this one keeps only the host's leftovers: tinyproxy, the replay
+# proxy and the forge broker.
+STUDIO_PF_RULES = HOST_SGG_PF_RULES.replace(MODEL_PROXY_PF_RULE, "").replace(WRITE_PROXY_PF_RULE, "")
+# The host SGG service back on, for the scenarios about the model proxy's and
+# write proxy's ports in this anchor.
+HOST_AGENT = "hostAgent = lib.mkForce true;"
 # The sandbox anchor before planning on VMs (durable-pi-workspace#48): with the
 # forge broker and planning disabled it is exactly this.
 SANDBOX_PF_RULES_WITHOUT_PLANNING = STUDIO_PF_RULES.replace(FORGE_BROKER_PF_RULE, "")
@@ -154,7 +165,7 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-planning", "pi-durable-net-anchor-pi-durable-planning-sandbox",
     "pi-durable-net-anchor-pi-durable-sgg", "pi-durable-net-anchor-pi-durable-sgg-sandbox",
     "pi-durable-net-anchor-pi-durable-sgg-service", "pi-durable-planning-sandbox-proxy", "pi-durable-proxy",
-    "pi-durable-replay-proxy", "pi-durable-sgg", "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy",
+    "pi-durable-replay-proxy", "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy",
     "pi-durable-supervisor",
 ])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
@@ -170,7 +181,7 @@ NO_SGG_NETWORKS = "sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwo
 NO_PLANNING = f"forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false; {NO_SGG_NETWORKS}"
 # Studio sets the commissioning inputs, so a scenario forces the ones it is about.
 ENABLED = (
-    "{ enable = lib.mkForce true; proxy = { network = lib.mkForce null; listenAddress = lib.mkForce null; allowedClients = lib.mkForce [ ]; }; "
+    f"{{ enable = lib.mkForce true; {HOST_AGENT} proxy = {{ network = lib.mkForce null; listenAddress = lib.mkForce null; allowedClients = lib.mkForce [ ]; }}; "
     "page.tailscaleHttpsPort = lib.mkForce null; sampler.enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; "
     f"githubProxy.enable = lib.mkForce false; replayProxy.enable = lib.mkForce false; {NO_PLANNING} supervisor.enable = lib.mkForce false; }}"
 )
@@ -187,7 +198,8 @@ class StudioAsCommissioned(unittest.TestCase):
         s = studio("{ }", SUMMARY)
         self.assertTrue(s["enable"])
         self.assertEqual([], s["failed"])
-        self.assertIn("pi-durable-sgg", s["agents"])
+        # The host SGG service's agent is gone since the cut-over (durable-pi-workspace#555).
+        self.assertNotIn("pi-durable-sgg", s["agents"])
         self.assertIn("pi-durable-proxy", s["agents"])
         self.assertIn("pi-durable-model-proxy", s["agents"])
         self.assertIn("pi-durable-github-proxy", s["agents"])
@@ -224,7 +236,7 @@ class StudioAsCommissioned(unittest.TestCase):
         self.assertEqual(STUDIO_PF_RULES, studio("{ }", f"builtins.readFile {PF_RULES}"))
         self.assertEqual(PLANNING_PF_RULES, studio("{ }", f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
         self.assertEqual(PLANNING_SANDBOX_PF_RULES, studio("{ }", f"builtins.readFile {PLANNING_SANDBOX_PF_RULES_FILE}"))
-        # The live host SGG service's anchor is unchanged (durable-pi-workspace#555 changes nothing of it).
+        # SGG's networks' listeners never reach the old sandbox network (durable-pi-workspace#555).
         self.assertNotIn("8899", STUDIO_PF_RULES)
         self.assertNotIn("8900", STUDIO_PF_RULES)
 
@@ -427,11 +439,11 @@ class ModelProxy(unittest.TestCase):
         self.assertEqual([], s["failed"])
         self.assertNotIn("pi-durable-model-proxy", s["agents"])
         # The Node exception stays for the write proxy (GithubProxy covers it).
-        rules = studio("{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; }", f"builtins.readFile {PF_RULES}")
-        self.assertEqual(STUDIO_PF_RULES.replace(STUDIO_PF_RULES.splitlines(True)[2], ""), rules)
+        rules = studio(f"{{ {HOST_AGENT} modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; }}", f"builtins.readFile {PF_RULES}")
+        self.assertEqual(HOST_SGG_PF_RULES.replace(MODEL_PROXY_PF_RULE, ""), rules)
 
     def test_port_follows_the_option_into_pf(self):
-        rules = studio("{ modelProxy.port = lib.mkForce 9892; }", f"builtins.readFile {PF_RULES}")
+        rules = studio(f"{{ {HOST_AGENT} modelProxy.port = lib.mkForce 9892; }}", f"builtins.readFile {PF_RULES}")
         self.assertIn("to 192.168.128.1 port 9892 flags S/SA keep state\n", rules)
         self.assertNotIn("port 8892", rules)
 
@@ -514,16 +526,16 @@ class GithubProxy(unittest.TestCase):
         s = studio("{ githubProxy.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false; }", SUMMARY)
         self.assertEqual([], s["failed"])
         self.assertNotIn("pi-durable-github-proxy", s["agents"])
-        rules = studio("{ githubProxy.enable = lib.mkForce false; }", f"builtins.readFile {PF_RULES}")
-        self.assertEqual(STUDIO_PF_RULES.replace(WRITE_PROXY_PF_RULE, ""), rules)
+        rules = studio(f"{{ {HOST_AGENT} githubProxy.enable = lib.mkForce false; }}", f"builtins.readFile {PF_RULES}")
+        self.assertEqual(HOST_SGG_PF_RULES.replace(WRITE_PROXY_PF_RULE, ""), rules)
         self.assertNotIn("8893", rules)
 
     def test_port_follows_the_option_into_pf_alone(self):
-        rules = studio("{ githubProxy.port = lib.mkForce 9893; }", f"builtins.readFile {PF_RULES}")
-        self.assertEqual(STUDIO_PF_RULES.replace("port 8893 ", "port 9893 "), rules)
+        rules = studio(f"{{ {HOST_AGENT} githubProxy.port = lib.mkForce 9893; }}", f"builtins.readFile {PF_RULES}")
+        self.assertEqual(HOST_SGG_PF_RULES.replace("port 8893 ", "port 9893 "), rules)
         # Only the write proxy: the anchor passes its port alone beside tinyproxy's.
-        rules = studio("{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; }", f"builtins.readFile {PF_RULES}")
-        self.assertEqual(STUDIO_PF_RULES.replace(STUDIO_PF_RULES.splitlines(True)[2], ""), rules)
+        rules = studio(f"{{ {HOST_AGENT} modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; }}", f"builtins.readFile {PF_RULES}")
+        self.assertEqual(HOST_SGG_PF_RULES.replace(MODEL_PROXY_PF_RULE, ""), rules)
 
     def test_refuses_without_the_sandbox_proxy_or_on_a_clashing_port(self):
         accepted, model_off_same_port, no_listen, disabled, tiny, model, page, sampler = failures(
@@ -1701,8 +1713,6 @@ class SandboxPf(unittest.TestCase):
         self.assertEqual(0, parsed.returncode, parsed.stderr)
         lines = parsed.stdout.splitlines()
         passing = "pass in quick inet proto tcp from 192.168.128.0/24 to 192.168.128.1 port = 8888 flags S/SA keep state"
-        model = "pass in quick inet proto tcp from 192.168.128.0/24 to 192.168.128.1 port = 8892 flags S/SA keep state"
-        github = "pass in quick inet proto tcp from 192.168.128.0/24 to 192.168.128.1 port = 8893 flags S/SA keep state"
         replay = "pass in quick inet proto tcp from 192.168.128.0/24 to 192.168.128.1 port = 8889 flags S/SA keep state"
         forge = "pass in quick inet proto tcp from 192.168.128.0/24 to 192.168.128.1 port = 8894 flags S/SA keep state"
         blocking = "block return in quick on ! lo0 inet from 192.168.128.0/24 to any"
@@ -1711,14 +1721,12 @@ class SandboxPf(unittest.TestCase):
             for bridge in BRIDGES for proto in ("tcp", "udp")
         }
         self.assertEqual(
-            {passing, model, github, replay, forge, blocking, "block return in quick on ! lo0 inet6 from fd85:1c07:74fb:2dc7::/64 to any"} | link_local,
+            {passing, replay, forge, blocking, "block return in quick on ! lo0 inet6 from fd85:1c07:74fb:2dc7::/64 to any"} | link_local,
             set(lines),
         )
         self.assertEqual(len(lines), len(set(lines)))
         # pfctl may reorder rules that cannot both match; the proxy's pass must still come first.
         self.assertLess(lines.index(passing), lines.index(blocking))
-        self.assertLess(lines.index(model), lines.index(blocking))
-        self.assertLess(lines.index(github), lines.index(blocking))
         self.assertLess(lines.index(replay), lines.index(blocking))
         self.assertLess(lines.index(forge), lines.index(blocking))
 
@@ -3457,6 +3465,123 @@ class SamplerHostAgent(unittest.TestCase):
         self.assertNotIn("pi-durable-sampler", s["agents"])
         self.assertNotIn("http://127.0.0.1:8791", s["activation"])
         self.assertNotIn("Claude usage", studio(settings, self.PROBES))
+
+
+class HostAgent(unittest.TestCase):
+    """`hostAgent = false` removes the host SGG service's agent (durable-pi-workspace#555 cut-over, step 4).
+
+    The page's route, its probe and Studio Home's link stay for the VM supervisor's port forwarder on 8790; the
+    sandbox network's anchor stops passing the model proxy (8892) and the push listener (8893), which keep serving
+    SGG's VMs through SGG's service and sandbox anchors.
+    """
+
+    OFF = "{ hostAgent = lib.mkForce false; }"
+    ON = f"{{ {HOST_AGENT} }}"
+    PROBE = 'config.services.monitoring.blackbox.contentProbes."SGG pre-review"'
+    LINKS = "map (l: { inherit (l) title url; }) config.services.dashy.piDurableLinks"
+    HOST_PROXIES = ("pi-durable-model-proxy", "pi-durable-github-proxy", "pi-durable-forge-broker", "pi-durable-supervisor",
+                    "pi-durable-proxy", "pi-durable-replay-proxy", "pi-durable-sgg-sandbox-proxy",
+                    "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-net-anchor-pi-durable-sgg")
+
+    def test_studio_runs_without_the_host_agent_since_the_cut_over(self):
+        self.assertIs(False, studio("{ }", "config.services.pi-durable.hostAgent"))
+        self.assertNotIn("pi-durable-sgg", studio("{ }", SUMMARY)["agents"])
+        # Studio as committed is the off case exactly.
+        self.assertEqual(studio(self.OFF, SUMMARY), studio("{ }", SUMMARY))
+        self.assertTrue(studio("{ }", '(builtins.getFlake "path:' + str(REPO) + '").darwinConfigurations.studio.options.services.pi-durable.hostAgent.default'))
+
+    def test_on_brings_the_agent_and_both_pf_ports_back(self):
+        s = studio(self.ON, SUMMARY)
+        self.assertEqual([], s["failed"])
+        self.assertIn("pi-durable-sgg", s["agents"])
+        self.assertEqual(HOST_SGG_PF_RULES, studio(self.ON, f"builtins.readFile {PF_RULES}"))
+
+    def test_off_removes_the_agent_alone(self):
+        on, off = studio(self.ON, SUMMARY), studio(self.OFF, SUMMARY)
+        self.assertEqual([], off["failed"])
+        self.assertEqual(sorted(set(on["agents"]) - {"pi-durable-sgg"}), sorted(off["agents"]))
+        for agent in self.HOST_PROXIES:
+            self.assertIn(agent, off["agents"])
+        self.assertEqual(on["system"], off["system"])
+        # Activation: base/homebrew.nix's re-pin list loses the Homebrew-node agent that is gone, and the sandbox
+        # anchor's rules file is another store path; nothing else changes.
+        repin = lambda a: re.search(r"^for brew_agent in (.*); do$", a, re.M).group(1).split()
+        self.assertIn("pi-durable-sgg", repin(on["activation"]))
+        self.assertEqual([a for a in repin(on["activation"]) if a != "pi-durable-sgg"], repin(off["activation"]))
+        rules = lambda settings: studio(settings, f"{PF_RULES}")
+        self.assertEqual(
+            re.sub(r"^(for brew_agent in .*) pi-durable-sgg( .*; do)$", r"\1\2", on["activation"], flags=re.M)
+            .replace(rules(self.ON), rules(self.OFF)),
+            off["activation"],
+        )
+        # The host proxies' agents are byte-identical.
+        for agent in self.HOST_PROXIES:
+            expr = f"config.launchd.user.agents.{agent}.serviceConfig"
+            self.assertEqual(studio(self.ON, expr), studio(self.OFF, expr))
+
+    def test_off_keeps_the_route_the_probe_and_the_link_on_8790(self):
+        off = studio(self.OFF, SUMMARY)
+        self.assertIn("8790 http://127.0.0.1:8790", off["activation"])
+        self.assertEqual(1, off["activation"].count("# === pi-durable standing page via Tailscale Serve ==="))
+        self.assertEqual({"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total"},
+                         studio(self.OFF, self.PROBE))
+        self.assertEqual(studio(self.ON, self.PROBE), studio(self.OFF, self.PROBE))
+        self.assertIn({"title": "SGG pre-review", "url": "https://bryans-mac-studio.tail5ba690.ts.net:8790/"},
+                      studio(self.OFF, self.LINKS))
+        self.assertEqual(studio(self.ON, self.LINKS), studio(self.OFF, self.LINKS))
+
+    def test_off_takes_the_model_proxy_and_push_listener_out_of_the_sandbox_anchor_alone(self):
+        rules = studio(self.OFF, f"builtins.readFile {PF_RULES}")
+        self.assertEqual(HOST_SGG_PF_RULES.replace(MODEL_PROXY_PF_RULE, "").replace(WRITE_PROXY_PF_RULE, ""), rules)
+        self.assertEqual(STUDIO_PF_RULES, rules)
+        self.assertNotIn("port 8892 ", rules)
+        self.assertNotIn("port 8893 ", rules)
+        for port in (8888, 8889, 8894):
+            self.assertIn(f"to 192.168.128.1 port {port} flags S/SA keep state\n", rules)
+        # SGG's service and sandbox anchors keep them, and every other anchor is as with it on.
+        service = studio(self.OFF, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
+        sandbox = studio(self.OFF, f"builtins.readFile {SGG_SANDBOX_PF_RULES_FILE}")
+        self.assertEqual(SGG_SERVICE_PF_RULES, service)
+        self.assertIn("to 192.168.131.1 port 8892 flags S/SA keep state\n", service)
+        self.assertEqual(SGG_SANDBOX_PF_RULES, sandbox)
+        self.assertIn("to 192.168.132.1 port 8893 flags S/SA keep state\n", sandbox)
+        for rules_file in (SGG_SERVICE_PF_RULES_FILE, SGG_SANDBOX_PF_RULES_FILE, PLANNING_PF_RULES_FILE, PLANNING_SANDBOX_PF_RULES_FILE):
+            self.assertEqual(studio(self.ON, f"builtins.readFile {rules_file}"), studio(self.OFF, f"builtins.readFile {rules_file}"))
+
+    def test_off_keeps_the_proxies_assertions_and_refusals(self):
+        # The model proxy and write proxy still listen on 192.168.128.1, so their ports stay refused for the
+        # replay proxy, the forge broker and the planning relay ports.
+        accepted, replay, broker, relay = failures(
+            self.OFF,
+            "{ hostAgent = lib.mkForce false; replayProxy.port = lib.mkForce 8893; }",
+            "{ hostAgent = lib.mkForce false; forgeBroker.port = lib.mkForce 8892; }",
+            "{ hostAgent = lib.mkForce false; planning.workspaceRelayPorts = lib.mkForce [ 8896 8893 ]; }",
+        )
+        self.assertEqual([], accepted)
+        self.assertTrue(any("replayProxy.port must differ" in m for m in replay), replay)
+        self.assertTrue(any("forgeBroker.port must differ" in m for m in broker), broker)
+        self.assertTrue(any("workspaceRelayPorts must never be passed" in m for m in relay), relay)
+
+    def test_this_macs_pfctl_parses_the_cut_over_anchor(self):
+        rules = nix(
+            "build", "--impure", "--no-link", "--print-out-paths", "--expr",
+            studio_expr(self.OFF, f'pkgs.writeText "pi-durable-sgg.pf" (builtins.readFile {PF_RULES})'),
+        ).strip().splitlines()[-1]
+        parsed = subprocess.run(["/sbin/pfctl", "-nvf", rules], text=True, capture_output=True)
+        self.assertEqual(0, parsed.returncode, parsed.stderr)
+        passes = [line for line in parsed.stdout.splitlines() if line.startswith("pass ")]
+        self.assertEqual(
+            [f"pass in quick inet proto tcp from 192.168.128.0/24 to 192.168.128.1 port = {p} flags S/SA keep state" for p in (8888, 8889, 8894)],
+            passes,
+        )
+
+    def test_disabled_service_still_declares_nothing(self):
+        s = studio(f"{{ {HOST_AGENT} }}", SUMMARY)
+        disabled = studio(ENABLED.replace("enable = lib.mkForce true; hostAgent", "enable = lib.mkForce false; hostAgent", 1), SUMMARY)
+        self.assertIn("pi-durable-sgg", s["agents"])
+        self.assertNotIn("pi-durable-sgg", disabled["agents"])
+        self.assertNotIn("SGG pre-review", studio(ENABLED.replace("enable = lib.mkForce true; hostAgent", "enable = lib.mkForce false; hostAgent", 1),
+                                                   "builtins.attrNames config.services.monitoring.blackbox.contentProbes"))
 
 
 if __name__ == "__main__":
