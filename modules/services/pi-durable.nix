@@ -346,16 +346,17 @@
 
       # SGG's sandbox network (durable-pi-workspace#555), a fifth anchor: its
       # sandbox VMs reach their sandbox proxy, the replay proxy (for
-      # `pi-sgg-replay`) and the Forgejo proxy on their gateway, and nothing
-      # else. Never the GitHub proxy's read listener: only the sandbox proxy,
-      # on the host, connects to it (from the gateway address over lo0, which
-      # no anchor filters), so a sandbox VM reaches the read route only
-      # through the sandbox proxy's upstream. Never the model proxy, the push
-      # route, the service listener or a port forwarder: assertions refuse
-      # them. The SSH port forwarders' connections to a sandbox VM's port 22
-      # go out from this host, which no anchor's `in` rules match.
+      # `pi-sgg-replay`), the Forgejo proxy and the GitHub proxy's push
+      # listener (our command's mirror refresh and publish) on their gateway,
+      # and nothing else. Never the GitHub proxy's read listener: only the
+      # sandbox proxy, on the host, connects to it (from the gateway address
+      # over lo0, which no anchor filters), so a sandbox VM reaches the read
+      # route only through the sandbox proxy's upstream. Never the model proxy,
+      # the service listener or a port forwarder: assertions refuse them. The
+      # SSH port forwarders' connections to a sandbox VM's port 22 go out from
+      # this host, which no anchor's `in` rules match.
       sggSandboxPfAnchor = "com.apple/104.pi-durable-sgg-sandbox";
-      sggSandboxPorts = [ cfg.sggSandboxNetwork.sandboxProxy.port cfg.sggSandboxNetwork.replayProxy.port cfg.forgeBroker.port ];
+      sggSandboxPorts = [ cfg.sggSandboxNetwork.sandboxProxy.port cfg.sggSandboxNetwork.replayProxy.port cfg.forgeBroker.port cfg.githubProxy.port ];
       sggSandboxPfRules = pkgs.writeText "pi-durable-sgg-sandbox.pf" (confinement {
         title = "Pi Durable SGG sandbox network isolation";
         clients = cfg.sggSandboxNetwork.allowedClients;
@@ -365,7 +366,7 @@
       });
       sggSandboxPfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" sggSandboxPfAnchor "${sggSandboxPfRules}" "/var/run/pi-durable-sgg-sandbox-pf.token" ];
       # Ports SGG's sandbox network must never reach on its gateway.
-      sggSandboxNever = [ cfg.modelProxy.port cfg.githubProxy.port cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port ]
+      sggSandboxNever = [ cfg.modelProxy.port cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port ]
         ++ cfg.sggServiceNetwork.portForwarderPorts;
 
       # pf rules do not survive a restart, and nix-darwin does not re-run
@@ -1796,7 +1797,7 @@
               # The anchor's passes, once each, and never a port this
               # network must not reach (the read listener's included).
               assertion = lib.allUnique sggSandboxPorts && !lib.any (port: lib.elem port sggSandboxNever) sggSandboxPorts;
-              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port and forgeBroker.port must differ from each other and from modelProxy.port, githubProxy.port (the push route), githubProxy.serviceListener.port, githubProxy.readListener.port and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies and the Forgejo proxy, and nothing else";
+              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port, forgeBroker.port and githubProxy.port must differ from each other and from modelProxy.port, githubProxy.serviceListener.port, githubProxy.readListener.port and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies, the Forgejo proxy and the GitHub proxy's push listener, and nothing else";
             }
           ];
 

@@ -93,14 +93,15 @@ SGG_SERVICE_PF_RULES = (
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
 )
 # SGG's sandbox network's anchor: its sandbox VMs reach their sandbox proxy
-# (8888), the replay proxy (8889) and the Forgejo proxy (8894) on their own
-# gateway, and nothing else: never the GitHub proxy's read listener (8900),
-# which only the sandbox proxy on the host connects to.
+# (8888), the replay proxy (8889), the Forgejo proxy (8894) and the GitHub
+# proxy's push listener (8893, our command's mirror refresh and publish) on
+# their own gateway, and nothing else: never the GitHub proxy's read listener
+# (8900), which only the sandbox proxy on the host connects to.
 SGG_SANDBOX_PF_ANCHOR = "com.apple/104.pi-durable-sgg-sandbox"
 SGG_SANDBOX_PF_RULES = (
     "# Pi Durable SGG sandbox network isolation: nix-configs modules/services/pi-durable.nix\n"
     + "".join(f"pass in quick inet proto tcp from {{ 192.168.132.0/24 }} to 192.168.132.1 port {p} flags S/SA keep state\n"
-              for p in (8888, 8889, 8894)) +
+              for p in (8888, 8889, 8894, 8893)) +
     "block return in quick on ! lo0 inet from { 192.168.132.0/24 } to any\n"
     "block return in quick on ! lo0 inet6 from fd37:8205:5db:3582::/64 to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
@@ -1409,14 +1410,14 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
     OPTION, NETWORK, TITLE = "sggSandboxNetwork", "pi-durable-sgg-sandbox", "SGG sandbox"
     ANCHOR, RULES, RULES_FILE, DAEMON = SGG_SANDBOX_PF_ANCHOR, SGG_SANDBOX_PF_RULES, SGG_SANDBOX_PF_RULES_FILE, SGG_SANDBOX_PF_DAEMON
     SUBNET, GATEWAY, IPV6 = "192.168.132.0/24", "192.168.132.1", "fd37:8205:5db:3582::/64"
-    PORTS = (8888, 8889, 8894)
+    PORTS = (8888, 8889, 8894, 8893)
     OFF, AGENTS_ADDED = SGG_SANDBOX_OFF, ("pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy")
     OTHER_SGG, OTHER_NETWORK = ("192.168.131", "fdea:1c81:a6f0:ec26"), "pi-durable-sgg-service"
     make = staticmethod(sgg_sandbox)
 
     def test_never_the_read_listener_or_another_host_listener(self):
         rules = studio("{ }", f"builtins.readFile {SGG_SANDBOX_PF_RULES_FILE}")
-        for port in ("8900", "8899", "8892", "8893", "8896", "8897", "8898"):
+        for port in ("8900", "8899", "8892", "8896", "8897", "8898"):
             self.assertNotIn(f"port {port} ", rules)
 
     def config(self, agent, settings="{ }"):
@@ -1474,11 +1475,12 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
             self.assertEqual(1, activation.count(f"socketfilterfw --add {tinyproxy} "))
 
     def test_ports_and_the_upstream_follow_the_options(self):
-        settings = ("{ forgeBroker.port = lib.mkForce 9894; sggSandboxNetwork.sandboxProxy.port = lib.mkForce 9888; "
+        settings = ("{ forgeBroker.port = lib.mkForce 9894; githubProxy.port = lib.mkForce 9893; "
+                    "sggSandboxNetwork.sandboxProxy.port = lib.mkForce 9888; "
                     "sggSandboxNetwork.replayProxy.port = lib.mkForce 9889; githubProxy.readListener.port = lib.mkForce 9900; "
                     'sggSandboxNetwork.sandboxProxy.readHostname = lib.mkForce "read.example.internal"; }')
         expected = SGG_SANDBOX_PF_RULES
-        for old, new in (("8888", "9888"), ("8889", "9889"), ("8894", "9894")):
+        for old, new in (("8888", "9888"), ("8889", "9889"), ("8894", "9894"), ("8893", "9893")):
             expected = expected.replace(f"port {old} ", f"port {new} ")
         self.assertEqual(expected, studio(settings, f"builtins.readFile {SGG_SANDBOX_PF_RULES_FILE}"))
         config = self.config(SGG_SANDBOX_PROXY, settings)
@@ -1514,8 +1516,8 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
                 for d in ("github.com", "api.github.com", "raw.githubusercontent.com", READ_HOSTNAME)
             ],
             "must differ from each other and from modelProxy.port": [
-                f"{{ sggSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}" for p in (8889, 8894, 8892, 8893, 8899, 8900, 8896, 8897, 8898)
-            ] + ["{ sggSandboxNetwork.replayProxy.port = lib.mkForce 8900; }", "{ githubProxy.readListener.port = lib.mkForce 8889; }"],
+                f"{{ sggSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}" for p in (8889, 8894, 8893, 8892, 8899, 8900, 8896, 8897, 8898)
+            ] + ["{ sggSandboxNetwork.replayProxy.port = lib.mkForce 8900; }", "{ githubProxy.readListener.port = lib.mkForce 8889; }", "{ githubProxy.port = lib.mkForce 8900; }"],
         }
         flat = [(words, settings) for words, settings_list in cases.items() for settings in settings_list]
         for (words, settings), failed in zip(flat, failures(*(s for _, s in flat))):
