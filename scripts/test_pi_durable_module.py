@@ -3455,9 +3455,10 @@ class SamplerHostAgent(unittest.TestCase):
         self.assertEqual(studio(self.ON, self.JOBS), studio(self.OFF, self.JOBS))
         self.assertTrue(self.GO_RULES <= set(studio(self.OFF, self.RULES)))
         self.assertEqual(studio(self.ON, self.RULES), studio(self.OFF, self.RULES))
-        # The Dashy link to the page stays too.
+        # Sampler's deprecated HTML UI tile is retired in favor of `studio-rex` (durable-pi-workspace#642).
         link = 'map (l: l.title) config.services.dashy.piDurableLinks'
-        self.assertIn("Claude usage", studio(self.OFF, link))
+        self.assertNotIn("Claude usage", studio(self.OFF, link))
+        self.assertEqual(studio(self.ON, link), studio(self.OFF, link))
 
     def test_sampler_disabled_still_declares_nothing(self):
         settings = "{ sampler.enable = lib.mkForce false; sampler.hostAgent = lib.mkForce true; }"

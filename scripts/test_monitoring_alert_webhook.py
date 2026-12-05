@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """services.monitoring.alertWebhook: Alertmanager notifications also posted to a token-authenticated webhook.
 
-On Studio the webhook is the bot service's (pi-bots) `studio-alerts` route,
-which has Steve post into an encrypted Matrix room; pi-bots owns that side and
-tests it itself. Evaluates through a `path:` flake reference so an uncommitted
-module is evaluated as it is on disk. The real Alertmanager runs on loopback
-against a stand-in endpoint; nothing is activated and the bot service is never
-contacted.
+On Studio `alertWebhook` is unset (email-only pager via smtp2go; the retired
+`studio-alerts` Matrix webhook was replaced by `studio-rex` in
+durable-pi-workspace#642). This test verifies Studio's email-only default as
+well as the reusable `services.monitoring.alertWebhook` module option by
+running the real Alertmanager on loopback against a stand-in endpoint; nothing
+is activated and no live service is contacted.
 """
 import json
 import socket
@@ -67,9 +67,9 @@ def studio(settings, expr):
 
 
 @cache
-def realised():
-    """Studio's generated configs and the tools that check and run them, built locally."""
-    out = nix("build", "--no-link", "--print-out-paths", "--impure", "--expr", studio_expr(None, """
+def realised(settings=None):
+    """Generated configs (Studio's default or with `alertWebhook = settings`) and tools, built locally."""
+    out = nix("build", "--no-link", "--print-out-paths", "--impure", "--expr", studio_expr(settings, """
       pkgs.writeText "alert-webhook-paths.json" (builtins.toJSON {
         alertmanagerConfig = alertmanagerConfig;
         prometheusConfig = prometheusConfig;
@@ -103,9 +103,24 @@ def free_port():
         return s.getsockname()[1]
 
 
+PI_BOTS_WEBHOOK = webhook(url=PI_BOTS_URL, tokenHeader=PI_BOTS_HEADER, tokenFile=PI_BOTS_TOKEN_FILE)
+
+
 class Wiring(unittest.TestCase):
-    def test_studio_posts_to_the_bot_service_alongside_email(self):
+    def test_studio_delivers_email_only_without_retired_matrix_webhook(self):
+        self.assertIsNone(studio(None, "config.services.monitoring.alertWebhook"))
         am = studio(None, "readJSON alertmanagerConfig")
+        self.assertEqual("primary", am["route"]["receiver"])
+        self.assertEqual(["alertname", "instance"], am["route"]["group_by"])
+        [receiver] = am["receivers"]
+        self.assertEqual({"name", "email_configs"}, set(receiver))
+        self.assertEqual([{"to": "bryan@snowboardtechie.com", "send_resolved": True}], receiver["email_configs"])
+        activation = studio(None, "config.system.activationScripts.extraActivation.text")
+        self.assertNotIn("# === alertmanager: webhook preflight ===", activation)
+        self.assertNotIn(PI_BOTS_TOKEN_FILE, activation)
+
+    def test_webhook_option_posts_alongside_email(self):
+        am = studio(PI_BOTS_WEBHOOK, "readJSON alertmanagerConfig")
         self.assertEqual("primary", am["route"]["receiver"])
         # The notice shows the group's common labels and annotations as the
         # alert's own, which holds only while groups are one alert per instance.
@@ -119,7 +134,7 @@ class Wiring(unittest.TestCase):
 
     def test_studio_no_longer_posts_to_hermes(self):
         text = json.dumps(studio(None, "readJSON alertmanagerConfig"))
-        for hermes in ("127.0.0.1:8644", "X-Gitlab-Token", "hermes-alertmanager-webhook-token"):
+        for hermes in ("127.0.0.1:8644", "127.0.0.1:8645", "X-Gitlab-Token", "hermes-alertmanager-webhook-token"):
             self.assertNotIn(hermes, text)
 
     def test_unset_leaves_delivery_email_only(self):
@@ -135,20 +150,21 @@ class Wiring(unittest.TestCase):
         self.assertIn("AlertDeliveryFailed", names)
 
     def test_token_stays_out_of_the_store_and_the_plist(self):
-        agent = studio(None, "config.launchd.user.agents.alertmanager.serviceConfig")
+        agent = studio(PI_BOTS_WEBHOOK, "config.launchd.user.agents.alertmanager.serviceConfig")
         self.assertIsNone(agent["EnvironmentVariables"])
-        self.assertNotIn(TOKEN, Path(realised()["alertmanagerConfig"]).read_text())
+        self.assertNotIn(TOKEN, Path(realised(PI_BOTS_WEBHOOK)["alertmanagerConfig"]).read_text())
 
     def test_activation_warns_when_the_token_is_missing(self):
-        activation = studio(None, "config.system.activationScripts.extraActivation.text")
+        activation = studio(PI_BOTS_WEBHOOK, "config.system.activationScripts.extraActivation.text")
         self.assertIn("# === alertmanager: webhook preflight ===", activation)
         self.assertIn(PI_BOTS_TOKEN_FILE, activation)
 
 
 class Refusals(unittest.TestCase):
     def test_requires_email_delivery(self):
-        failed = failures(None, "{ services.monitoring.alertEmail = lib.mkForce null; }")
+        failed = failures(PI_BOTS_WEBHOOK, "{ services.monitoring.alertEmail = lib.mkForce null; }")
         self.assertTrue(any("set services.monitoring.alertEmail" in m for m in failed), failed)
+        self.assertEqual([], failures(PI_BOTS_WEBHOOK))
         self.assertEqual([], failures(None))
 
     def test_values_must_be_single_well_formed_tokens(self):
@@ -241,10 +257,10 @@ class FakeEndpointHandler(BaseHTTPRequestHandler):
 
 
 class Alertmanager(unittest.TestCase):
-    """Studio's generated webhook integration, run by the real Alertmanager against a stand-in endpoint."""
+    """Generated webhook integration, run by the real Alertmanager against a stand-in endpoint."""
 
     def run_alertmanager(self, endpoint):
-        paths = realised()
+        paths = realised(PI_BOTS_WEBHOOK)
         [receiver] = json.loads(Path(paths["alertmanagerConfig"]).read_text())["receivers"]
         [integration] = receiver["webhook_configs"]
         tmp = Path(tempfile.mkdtemp())

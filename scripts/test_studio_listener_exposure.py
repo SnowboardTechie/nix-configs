@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Studio's monitoring, Open WebUI, Ollama, Dashy and Artifact Shelf listeners stay off the LAN.
+"""Studio's monitoring, Open WebUI, Ollama and Artifact Shelf listeners stay off the LAN.
 
 Every listener binds 127.0.0.1 except Alloy's syslog receiver (UDP 1514, for
-Unraid). Grafana, Prometheus, the Alloy UI, the Dashy portal and the Artifact
-Shelf are published tailnet-only over HTTPS through Tailscale Serve on their
-own port numbers.
+Unraid). Grafana, Prometheus, the Alloy UI and the Artifact Shelf are published
+tailnet-only over HTTPS through Tailscale Serve on their own port numbers;
+Dashy (:8088/:8089) is retired on Studio in favor of `studio-rex` (#642).
 """
 import json
 import subprocess
@@ -131,35 +131,26 @@ class MonitoringListenerTests(unittest.TestCase):
 
 
 class DashyListenerTests(unittest.TestCase):
-    def caddy_config(self):
-        args = program_arguments("user.agents", "dashy")
-        config_file = Path(args[args.index("--config") + 1])
-        build_studio()
-        return json.loads(config_file.read_text())
-
-    def test_portal_binds_loopback(self):
-        server = self.caddy_config()["apps"]["http"]["servers"]["dashy"]
-        self.assertEqual(["127.0.0.1:8088"], server["listen"])
-
-    def test_portal_is_served_tailnet_only_on_its_own_port(self):
+    def test_dashy_is_retired_on_studio(self):
+        # Dashy (:8088/:8089) was retired in favor of `studio-rex` (durable-pi-workspace#642).
+        self.assertFalse(nix_eval_json(f"{STUDIO}.services.dashy.enable"))
+        agents = nix_eval_json(f"{STUDIO}.launchd.user.agents")
+        self.assertNotIn("dashy", agents)
+        self.assertNotIn("dashy-status", agents)
         script = activation()
-        block = script[script.index("# === dashy: portal via Tailscale Serve ===") :]
-        block = block[: block.index("fi\n")]
-        self.assertIn("--https=8088", block)
-        self.assertIn("http://127.0.0.1:8088;", block)
-        self.assertNotIn("funnel", block)
-
-    def test_loopback_portal_gets_no_firewall_rule(self):
-        self.assertNotIn("# === Dashy firewall ===", activation())
+        self.assertNotIn("# === dashy: portal via Tailscale Serve ===", script)
+        self.assertNotIn("--https=8088", script)
+        self.assertNotIn("# === Dashy firewall ===", script)
+        probes = nix_eval_json(f"{STUDIO}.services.monitoring.blackbox.contentProbes")
+        self.assertNotIn("Dashy", probes)
 
     def test_pi_durable_links_follow_the_served_pages(self):
-        # SGG's deprecated web UI is retired (durable-pi-workspace#632) in favor
-        # of the dedicated `sgg-rex` Rex host; only Claude usage and Planning
-        # retain web UI tiles on Studio Home.
+        # SGG's (#632) and Sampler's (#642) deprecated web UIs are retired in
+        # favor of `sgg-rex` and `studio-rex`; only Planning retains a rollback
+        # web UI tile on Studio's disabled Dashy config.
         links = nix_eval_json(f"{STUDIO}.services.dashy.piDurableLinks")
         self.assertEqual(
             [
-                ("Claude usage", f"https://{TAILNET_HOST}:8791/", "Claude usage"),
                 ("Planning", f"https://{TAILNET_HOST}:8792/", "Planning"),
             ],
             [(link["title"], link["url"], link["statusName"]) for link in links],
@@ -179,6 +170,15 @@ class DashyListenerTests(unittest.TestCase):
             nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."SGG pre-review"'),
         )
         self.assertIn("8790 http://127.0.0.1:8790", activation())
+
+    def test_sampler_api_remains_served_and_probed_without_web_tile(self):
+        # Sampler's HTML UI is retired (durable-pi-workspace#642), while :8791
+        # stays served for `/api/usage*` and Prometheus's `Claude usage` `/metrics` probe.
+        self.assertEqual(
+            {"url": "http://127.0.0.1:8791/metrics", "bodyMatches": "(?m)^pi_durable_sampler_readings_total"},
+            nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Claude usage"'),
+        )
+        self.assertIn("8791 http://127.0.0.1:8791", activation())
 
 
 class ArtifactShelfListenerTests(unittest.TestCase):
@@ -212,14 +212,14 @@ class ArtifactShelfListenerTests(unittest.TestCase):
             f"https://{TAILNET_HOST}:8092", nix_eval_json(f"{STUDIO}.services.artifact-shelf.baseUrl")
         )
 
-    def test_dashy_shows_the_shelf_tile(self):
-        args = program_arguments("user.agents", "dashy")
-        config_file = Path(args[args.index("--config") + 1])
-        build_studio()
-        root = json.loads(config_file.read_text())["apps"]["http"]["servers"]["dashy"]["routes"][-1]["handle"][0]["root"]
-        conf = (Path(root) / "conf.yml").read_text()
-        self.assertIn("Artifact Shelf", conf)
-        self.assertIn(f"https://{TAILNET_HOST}:8092/", conf)
+    def test_shelf_keeps_its_content_probe_and_rollback_link(self):
+        probe = nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Artifact Shelf"')
+        self.assertEqual("http://127.0.0.1:8092/", probe["url"])
+        links = nix_eval_json(f"{STUDIO}.services.dashy.dailyLinks")
+        self.assertIn(
+            ("Artifact Shelf", f"https://{TAILNET_HOST}:8092/", "Artifact Shelf"),
+            [(link["title"], link["url"], link["statusName"]) for link in links],
+        )
 
 
 class LocalModelListenerTests(unittest.TestCase):

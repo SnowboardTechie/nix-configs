@@ -306,11 +306,11 @@ def nix_eval(expr: str):
 
 
 def studio_dashy(extra: str = "{ }") -> str:
-    """A Nix expression for Studio's Dashy wiring, built through a `path:` flake reference."""
+    """A Nix expression for Studio's Dashy wiring (re-enabled on Studio to test the module), built through a `path:` flake reference."""
     return f"""
       let
         studio = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio
-          .extendModules {{ modules = [ ({extra}) ]; }};
+          .extendModules {{ modules = [ ({{ lib, ... }}: {{ services.dashy.enable = lib.mkForce true; }}) ({extra}) ]; }};
         inherit (studio) config pkgs;
         inherit (pkgs) lib;
         caddyArgs = config.launchd.user.agents.dashy.serviceConfig.ProgramArguments;
@@ -376,17 +376,19 @@ class StudioWiringTest(unittest.TestCase):
                 url = tile["statusCheckUrl"]
                 dotted[title] = load_module().probe_name_from_target(url)
         self.assertTrue(all(name in self.studio["probes"] for name in dotted.values()), dotted)
-        # Every service with a Studio Home tile keeps its dot (SGG pre-review's
-        # web UI tile was retired for Rex in durable-pi-workspace#632 while its
-        # Prometheus content probe remains active on :8790/metrics).
+        # Every service with a Studio Home rollback tile keeps its dot (SGG
+        # pre-review (#632) and Claude usage (#642) web UI tiles were retired
+        # for Rex while their Prometheus content probes remain active).
         self.assertEqual(
-            {"Hermes Dashboard", "Open WebUI", "Grafana", "Artifact Shelf", "Claude usage",
+            {"Hermes Dashboard", "Open WebUI", "Grafana", "Artifact Shelf", "Pi Bots Voice",
              "Planning", "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama",
              "Syncthing"},
             set(dotted.values()),
         )
         self.assertIn("SGG pre-review", self.studio["probes"])
         self.assertNotIn("SGG pre-review", self.conf["tiles"])
+        self.assertIn("Claude usage", self.studio["probes"])
+        self.assertNotIn("Claude usage", self.conf["tiles"])
         self.assertEqual(self.conf["tiles"]["Tailscale"], {"statusCheck": "false"})
 
     def test_a_tile_without_a_probe_has_no_dot(self) -> None:
@@ -401,11 +403,10 @@ class StudioWiringTest(unittest.TestCase):
     def test_a_pi_durable_link_follows_its_service(self) -> None:
         # A page's link, like its probe, exists only while its service runs.
         for setting, gone, kept in (
-            ("sampler.enable = lib.mkForce false;", "Claude usage", "Planning"),
             ("forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false;"
              " planningSandbox.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false;"
-             " sggSandboxNetwork.enable = lib.mkForce false;", "Planning", "Claude usage"),
-            ("planning.tailscaleHttpsPort = lib.mkForce null;", "Planning", "Claude usage"),
+             " sggSandboxNetwork.enable = lib.mkForce false;", "Planning", "Artifact Shelf"),
+            ("planning.tailscaleHttpsPort = lib.mkForce null;", "Planning", "Artifact Shelf"),
         ):
             with self.subTest(gone=gone, setting=setting):
                 result = nix_eval(studio_dashy(f"{{ lib, ... }}: {{ services.pi-durable = {{ {setting} }}; }}"))

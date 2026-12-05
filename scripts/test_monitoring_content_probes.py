@@ -25,10 +25,11 @@ REPO = Path(__file__).resolve().parents[1]
 # (as the service answered on 2026-11-10, trimmed).
 STUDIO_PROBES = {
     "Jellyfin": ("http://127.0.0.1:8096/health", "Healthy"),
-    "Dashy": ("http://127.0.0.1:8088/", "<!DOCTYPE html><html><head><title>Dashy</title></head></html>"),
     "Grafana Alloy": ("http://127.0.0.1:12345/-/ready", "Alloy is ready.\n"),
     "Artifact Shelf": ("http://127.0.0.1:8092/",
                        '<!doctype html><html><head><meta name="generator" content="artifact-shelf"></head></html>'),
+    "Pi Bots Voice": ("http://127.0.0.1:7860/v1/status",
+                      '{"state":"ready","connections":[],"last_turn":null,"time":1794340000.0,"you":"loopback"}'),
     "SGG pre-review": ("http://127.0.0.1:8790/metrics",
                        "# HELP sgg_pr_polling_enabled x\nsgg_pr_polling_enabled 1\n"
                        "# TYPE sgg_pr_polling_cycles_total counter\nsgg_pr_polling_cycles_total 42\n"),
@@ -61,9 +62,9 @@ WRONG_BODIES = {
     # Hermes required the whole body to be "Healthy"; these only the anchors refuse.
     "Jellyfin, prefixed": "Not Healthy",
     "Jellyfin, suffixed": "Healthy\nbut degraded",
-    "Dashy": "<html><title>502 Bad Gateway</title></html>",
     "Grafana Alloy": "Alloy is not ready",
     "Artifact Shelf": "<html><title>Artifact Shelf</title></html>",
+    "Pi Bots Voice": '{"detail":"forbidden","reason":"x"}',
     # Only HELP text naming the counter, not the sample itself.
     "SGG pre-review": "# HELP sgg_pr_polling_cycles_total x\nother_metric 1\n",
     # The name before the rename to the glossary's words (2026-11-17) alone.
@@ -166,8 +167,8 @@ class Wiring(unittest.TestCase):
         for extra, gone in (
             ("{ services.pi-durable.sampler.enable = lib.mkForce false; }", "Claude usage"),
             ("{ services.pi-durable.enable = lib.mkForce false; }", "SGG pre-review"),
-            ("{ services.dashy.enable = lib.mkForce false; }", "Dashy"),
             ("{ services.artifact-shelf.enable = lib.mkForce false; }", "Artifact Shelf"),
+            ("{ services.pi-bots-voice.enable = lib.mkForce false; }", "Pi Bots Voice"),
             ("{ services.ollama.enable = lib.mkForce false; }", "Ollama"),
             ("{ services.open-webui.enable = lib.mkForce false; }", "Open WebUI"),
             ("{ services.syncthing.enable = lib.mkForce false; }", "Syncthing"),
@@ -178,6 +179,8 @@ class Wiring(unittest.TestCase):
         ):
             with self.subTest(disabled=gone):
                 self.assertEqual(sorted(set(STUDIO_PROBES) - {gone}), studio(names, extra))
+        # Dashy is retired on Studio (#642), but re-enabling it adds its probe back.
+        self.assertEqual(sorted(set(STUDIO_PROBES) | {"Dashy"}), studio(names, "{ services.dashy.enable = lib.mkForce true; }"))
 
     def test_published_services_fall_back_to_their_listeners(self):
         urls = "builtins.mapAttrs (_: p: p.url) config.services.monitoring.blackbox.contentProbes"

@@ -3,7 +3,8 @@
 # Features: fonts, nix-settings, zsh, homebrew, editors, git, cli-tools, personal desktop
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
-# watchdog, smb-mount, syncthing, iCloud backup, Dashy, Artifact Shelf
+# watchdog, smb-mount, syncthing, iCloud backup, Artifact Shelf, SGG Rex host, Studio Ops Rex host
+# (Dashy retired in favor of `studio-rex`, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
 # (oMLX imported for an isolated GLM-5.3-Flash trial; disabled until commissioning.)
 # (Obsidian Headless Sync and the vault Git backup were retired 2026-09-16. Since 2026-10-31
@@ -44,6 +45,7 @@
       summit-point-gallery
       pi-durable
       sgg-rex
+      studio-rex
       omlx
     ];
 
@@ -208,7 +210,10 @@
           lib.optional (enabled && port != null) (link // { url = "${tailnetUrl port}/"; });
       in
       {
-        enable = true;
+        # Dashy (:8088/:8089) is retired on Studio in favor of the dedicated
+        # `studio-rex` Rex host's Home tab (durable-pi-workspace#642). Keep the
+        # module imported and configured with `enable = false` as the rollback path.
+        enable = false;
         # Loopback only; Tailscale Serve publishes it tailnet-only over HTTPS on
         # the same port number (it listened on the tailnet address over plain
         # HTTP until 2026-11-03).
@@ -221,18 +226,11 @@
         alloyUrl = tailnetUrl monitoring.alloy.port;
         # Each Pi Durable workspace page, from its own Serve port. Each status
         # name is the page's content probe (services.monitoring.blackbox).
-        # SGG's deprecated web UI is retired (durable-pi-workspace#632): its
-        # operator UI lives in the dedicated `sgg-rex` Rex host while :8790
-        # stays served for `/api/*` and Prometheus's `SGG pre-review` `/metrics` probe.
+        # SGG's (#632) and Sampler's (#642) deprecated web UIs are retired in
+        # favor of `sgg-rex` and `studio-rex` while :8790 and :8791 stay served
+        # for `/api/*` and Prometheus's `/metrics` probes.
         piDurableLinks =
-          servedLink piDurable.sampler.enable piDurable.sampler.tailscaleHttpsPort
-            {
-              title = "Claude usage";
-              description = "Subscription use by workspace and week";
-              icon = "📈";
-              statusName = "Claude usage";
-            }
-          ++ servedLink piDurable.planning.enable piDurable.planning.tailscaleHttpsPort {
+          servedLink piDurable.planning.enable piDurable.planning.tailscaleHttpsPort {
             title = "Planning";
             description = "Planning conversations and runs";
             icon = "🧭";
@@ -447,6 +445,13 @@
     # `~/.local/bin/sgg-tui`) stays online across reboots at `sgg-rex`.
     services.sgg-rex.enable = true;
 
+    # Dedicated Studio Ops Rex host (durable-pi-workspace#642): supervises
+    # `studio-rex-host.sh run` under launchd KeepAlive so the `Studio Ops`
+    # session (Home, Alerts, Updates, Usage tabs running `~/.local/bin/studio-tui`)
+    # stays online across reboots at `studio-rex`, replacing Dashy (:8088),
+    # the Sampler HTML UI (:8791), and Steve's alert-only Matrix rooms.
+    services.studio-rex.enable = true;
+
     # oMLX trial server (docs/omlx-glm53-trial.md): an on-demand, loopback-only
     # second inference runtime for GLM-5.3-Flash with SSD expert offload.
     # Disabled until the reviewed runtime and checkpoint are approved,
@@ -465,18 +470,11 @@
     # Alert delivery: Prometheus evaluates rules → Alertmanager (real, on
     # localhost:9093) dedups/routes → email via smtp2go. Requires one secret:
     #   ~/.secrets/grafana-smtp-password   (smtp2go password, shared with Grafana)
+    # The retired `studio-alerts` Matrix webhook (pi-bots/Steve) was removed in
+    # durable-pi-workspace#642 in favor of the `studio-rex` Alerts tab; email
+    # remains the out-of-band pager and `services.monitoring.alertWebhook` stays
+    # available in `monitoring.nix` if another webhook is ever needed.
     services.monitoring.alertEmail = "bryan@snowboardtechie.com";
-
-    # Every notification also goes to the bot service's loopback
-    # `studio-alerts` webhook (pi-bots `webhooks/studio-alerts.json`): Steve
-    # posts it into the encrypted "Studio Alerts" Matrix room, with no model
-    # turn. pi-bots owns the route, the room key and the token
-    # (`pi-bots webhook token studio-alerts`); nothing of theirs is here.
-    services.monitoring.alertWebhook = {
-      url = "http://127.0.0.1:8645/webhooks/studio-alerts";
-      tokenHeader = "X-Pi-Bots-Token";
-      tokenFile = "/Users/bryan/.secrets/pi-bots/webhooks/studio-alerts.token";
-    };
 
     # Studio host policy: keep Grafana clear of the 3000/3001 development-server
     # range. The monitoring module's reusable default stays 3000.
