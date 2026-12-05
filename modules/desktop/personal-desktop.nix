@@ -24,6 +24,7 @@
         "logi-options+" # Logitech device configuration
         "rectangle-pro"
         "slack"
+        "solidcraft" # Parametric CAD; also provides solidcraft-cli for Pi's MCP server
         "vivaldi"
         "yubico-authenticator"
         "zoom"
