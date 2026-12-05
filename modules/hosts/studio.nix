@@ -3,7 +3,8 @@
 # Features: fonts, nix-settings, zsh, homebrew, editors, git, cli-tools, personal desktop
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
-# watchdog, smb-mount, syncthing, iCloud backup, Artifact Shelf, SGG Rex host, Studio Ops Rex host
+# watchdog, smb-mount, syncthing, iCloud backup, Artifact Shelf, SGG Rex host,
+# Studio Ops Rex host, Planning Rex host
 # (Dashy retired in favor of `studio-rex`, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
 # (oMLX imported for an isolated GLM-5.3-Flash trial; disabled until commissioning.)
@@ -46,6 +47,7 @@
       pi-durable
       sgg-rex
       studio-rex
+      planning-rex
       omlx
     ];
 
@@ -96,8 +98,9 @@
         # drift still refuses.
         enable = true;
         calendar = { Hour = 4; Minute = 0; };
+        # Automated Matrix notifications retired in durable-pi-workspace#645.
         notifications = {
-          enable = true;
+          enable = false;
           target = "matrix";
           mention = "@bryan:snowboardtechie.com";
         };
@@ -121,8 +124,9 @@
         autoUpdate = {
           enable = true;
           calendar = { Weekday = 0; Hour = 5; Minute = 0; };
+          # Automated Matrix notifications retired in durable-pi-workspace#645.
           notifications = {
-            enable = true;
+            enable = false;
             target = "matrix";
             mention = "@bryan:snowboardtechie.com";
           };
@@ -184,8 +188,9 @@
     # Nightly copy of Bryan's Hermes state (state.db, memories, cron jobs, skills,
     # redacted config) to his NAS share, an hour before the 04:00 Hermes update.
     # Kept until Hermes's final archive is taken; the bot service's backup above
-    # replaces it. An unmounted share fails the run with a Matrix alert instead
-    # of writing to the local disk.
+    # replaces it. An unmounted share fails the run cleanly (recorded in
+    # last-run.json) instead of writing to the local disk; automated Matrix
+    # notifications were retired in durable-pi-workspace#645.
     services.hermes-nas-backup = {
       enable = true;
       mountPoint = "/Users/bryan/NAS/Bryan";
@@ -193,7 +198,7 @@
       keep = 7;
       hour = 3;
       notifications = {
-        enable = true;
+        enable = false;
         target = "matrix";
         mention = "@bryan:snowboardtechie.com";
       };
@@ -202,12 +207,7 @@
     services.dashy =
       let
         monitoring = config.services.monitoring;
-        piDurable = config.services.pi-durable;
         tailnetUrl = port: "https://${monitoring.tailscaleServe.hostName}:${toString port}";
-        # A Pi Durable page's link exists only while its service runs and Serve
-        # publishes it; that service is also what declares the link's probe.
-        servedLink = enabled: port: link:
-          lib.optional (enabled && port != null) (link // { url = "${tailnetUrl port}/"; });
       in
       {
         # Dashy (:8088/:8089) is retired on Studio in favor of the dedicated
@@ -224,18 +224,11 @@
         grafanaBaseUrl = tailnetUrl monitoring.grafana.port;
         prometheusUrl = tailnetUrl monitoring.prometheus.port;
         alloyUrl = tailnetUrl monitoring.alloy.port;
-        # Each Pi Durable workspace page, from its own Serve port. Each status
-        # name is the page's content probe (services.monitoring.blackbox).
-        # SGG's (#632) and Sampler's (#642) deprecated web UIs are retired in
-        # favor of `sgg-rex` and `studio-rex` while :8790 and :8791 stay served
-        # for `/api/*` and Prometheus's `/metrics` probes.
-        piDurableLinks =
-          servedLink piDurable.planning.enable piDurable.planning.tailscaleHttpsPort {
-            title = "Planning";
-            description = "Planning conversations and runs";
-            icon = "🧭";
-            statusName = "Planning";
-          };
+        # All Pi Durable web UIs — SGG (#632), Sampler (#642), and Planning
+        # (#645) — are retired in favor of `sgg-rex`, `studio-rex`, and
+        # `planning-rex`, while :8790, :8791, and :8792 stay served for
+        # `/api/*` and Prometheus's `/metrics` probes.
+        piDurableLinks = [ ];
         dailyLinks = [
           {
             title = "Artifact Shelf";
@@ -452,6 +445,14 @@
     # the Sampler HTML UI (:8791), and Steve's alert-only Matrix rooms.
     services.studio-rex.enable = true;
 
+    # Dedicated Planning Rex host (durable-pi-workspace#645): supervises
+    # `planning-rex-host.sh run` under launchd KeepAlive so the `Planning`
+    # session (Plans, Decisions, Threads, Activity tabs running
+    # `~/.local/bin/planning-tui`) stays online across reboots at
+    # `planning-rex`, replacing the retired Planning web UI (:8792) and
+    # Planning Matrix outbox.
+    services.planning-rex.enable = true;
+
     # oMLX trial server (docs/omlx-glm53-trial.md): an on-demand, loopback-only
     # second inference runtime for GLM-5.3-Flash with SSD expert offload.
     # Disabled until the reviewed runtime and checkpoint are approved,
@@ -531,10 +532,10 @@
 
     # fseventsd grew to 12 GB and a full core over 32 days of uptime
     # (2026-11-02), freezing Claude Code and other file watchers. The watchdog
-    # exports its memory and CPU, alerts through the pipeline above (email and
-    # the Studio Alerts Matrix room), adds an "fseventsd" Grafana dashboard and
-    # restarts it after 15 minutes over a limit, at most hourly. Defaults: restart
-    # above 2 GiB or 90% of a core, warn above 1 GiB or 80%.
+    # exports its memory and CPU, alerts through the pipeline above (email via
+    # Alertmanager and the `studio-rex` Alerts tab), adds an "fseventsd" Grafana
+    # dashboard and restarts it after 15 minutes over a limit, at most hourly.
+    # Defaults: restart above 2 GiB or 90% of a core, warn above 1 GiB or 80%.
     services.fseventsd-watchdog.enable = true;
 
     # NAS storage health: alert on new btrfs device errors from the NAS's

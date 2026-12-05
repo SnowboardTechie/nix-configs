@@ -377,11 +377,12 @@ class StudioWiringTest(unittest.TestCase):
                 dotted[title] = load_module().probe_name_from_target(url)
         self.assertTrue(all(name in self.studio["probes"] for name in dotted.values()), dotted)
         # Every service with a Studio Home rollback tile keeps its dot (SGG
-        # pre-review (#632) and Claude usage (#642) web UI tiles were retired
-        # for Rex while their Prometheus content probes remain active).
+        # pre-review (#632), Claude usage (#642), and Planning (#645) web UI
+        # tiles were retired for Rex while their Prometheus content probes
+        # remain active).
         self.assertEqual(
             {"Hermes Dashboard", "Open WebUI", "Grafana", "Artifact Shelf", "Pi Bots Voice",
-             "Planning", "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama",
+             "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama",
              "Syncthing"},
             set(dotted.values()),
         )
@@ -389,6 +390,8 @@ class StudioWiringTest(unittest.TestCase):
         self.assertNotIn("SGG pre-review", self.conf["tiles"])
         self.assertIn("Claude usage", self.studio["probes"])
         self.assertNotIn("Claude usage", self.conf["tiles"])
+        self.assertIn("Planning", self.studio["probes"])
+        self.assertNotIn("Planning", self.conf["tiles"])
         self.assertEqual(self.conf["tiles"]["Tailscale"], {"statusCheck": "false"})
 
     def test_a_tile_without_a_probe_has_no_dot(self) -> None:
@@ -401,19 +404,27 @@ class StudioWiringTest(unittest.TestCase):
         self.assertEqual(dashy_conf(result["root"])["tiles"]["Alertmanager"], {"statusCheck": "false"})
 
     def test_a_pi_durable_link_follows_its_service(self) -> None:
-        # A page's link, like its probe, exists only while its service runs.
-        for setting, gone, kept in (
-            ("forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false;"
-             " planningSandbox.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false;"
-             " sggSandboxNetwork.enable = lib.mkForce false;", "Planning", "Artifact Shelf"),
-            ("planning.tailscaleHttpsPort = lib.mkForce null;", "Planning", "Artifact Shelf"),
-        ):
-            with self.subTest(gone=gone, setting=setting):
-                result = nix_eval(studio_dashy(f"{{ lib, ... }}: {{ services.pi-durable = {{ {setting} }}; }}"))
-                self.assertEqual(result["failed"], [])
-                tiles = dashy_conf(result["root"])["tiles"]
-                self.assertNotIn(gone, tiles)
-                self.assertIn(kept, tiles)
+        # All Pi Durable web UIs are retired on Studio, so piDurableLinks is
+        # empty by default while their probes follow their services; an
+        # explicit piDurableLinks tile still wires its status dot to a probe.
+        disabled = nix_eval(studio_dashy(
+            "{ lib, ... }: { services.pi-durable = {"
+            " forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false;"
+            " planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false;"
+            " sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false;"
+            " }; }"))
+        self.assertEqual(disabled["failed"], [])
+        self.assertNotIn("Planning", disabled["probes"])
+        self.assertIn("Artifact Shelf", dashy_conf(disabled["root"])["tiles"])
+
+        explicit = nix_eval(studio_dashy(
+            '{ lib, ... }: { services.dashy.piDurableLinks = lib.mkForce [ { title = "Planning";'
+            ' description = "Planning API"; url = "https://x:8792/"; icon = "🧭";'
+            ' statusName = "Planning"; } ]; }'))
+        self.assertEqual(explicit["failed"], [])
+        tiles = dashy_conf(explicit["root"])["tiles"]
+        self.assertEqual(tiles["Planning"]["statusCheck"], "true")
+        self.assertEqual(load_module().probe_name_from_target(tiles["Planning"]["statusCheckUrl"]), "Planning")
 
     def test_a_link_naming_no_probe_is_refused(self) -> None:
         result = nix_eval(studio_dashy(

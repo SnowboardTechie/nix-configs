@@ -145,16 +145,11 @@ class DashyListenerTests(unittest.TestCase):
         self.assertNotIn("Dashy", probes)
 
     def test_pi_durable_links_follow_the_served_pages(self):
-        # SGG's (#632) and Sampler's (#642) deprecated web UIs are retired in
-        # favor of `sgg-rex` and `studio-rex`; only Planning retains a rollback
-        # web UI tile on Studio's disabled Dashy config.
+        # All Pi Durable web UIs — SGG (#632), Sampler (#642), and Planning (#645) —
+        # are retired in favor of `sgg-rex`, `studio-rex`, and `planning-rex`, so
+        # Studio's disabled Dashy config holds no Pi Durable web UI tiles.
         links = nix_eval_json(f"{STUDIO}.services.dashy.piDurableLinks")
-        self.assertEqual(
-            [
-                ("Planning", f"https://{TAILNET_HOST}:8792/", "Planning"),
-            ],
-            [(link["title"], link["url"], link["statusName"]) for link in links],
-        )
+        self.assertEqual([], links)
 
     def test_sgg_page_is_served_by_the_vm_supervisor_since_the_cut_over(self):
         # SGG's cut-over (durable-pi-workspace#555) and web UI retirement (#632):
@@ -179,6 +174,16 @@ class DashyListenerTests(unittest.TestCase):
             nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Claude usage"'),
         )
         self.assertIn("8791 http://127.0.0.1:8791", activation())
+
+    def test_planning_api_remains_served_and_probed_without_web_tile(self):
+        # Planning's web UI is retired (durable-pi-workspace#645) in favor of
+        # `planning-rex`, while :8792 stays served for `/api/*`, `/api/features/*`,
+        # and Prometheus's `Planning` `/metrics` probe.
+        self.assertEqual(
+            {"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$"},
+            nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Planning"'),
+        )
+        self.assertIn("8792 http://127.0.0.1:8792", activation())
 
 
 class ArtifactShelfListenerTests(unittest.TestCase):

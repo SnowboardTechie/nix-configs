@@ -8,7 +8,7 @@ test for each module.
 ## Sub-features
 
 - `one-module`: `$V run module-tests -- <name>` runs `scripts/test_<name>.py` for the module you touched.
-- `all-modules`: `$V run module-tests` runs all 21, about 10 minutes. The count is asserted (`EXPECTED_TESTS` in
+- `all-modules`: `$V run module-tests` runs all 22, about 10 minutes. The count is asserted (`EXPECTED_TESTS` in
   `../scripts/nix-verify`); a new or removed test changes it and this line together. An empty set fails.
 - `throwaway-copy`: the tests run in a copy of the worktree under `$TMPDIR`, because their own Nix calls are unlocked.
   The real `flake.lock` and tree cannot be written; a test that changes the copy's `flake.lock` fails the run.
@@ -25,7 +25,7 @@ Preconditions:
 - `$V doctor` passes, with `python3` found. Some tests need `promtool` and `pfctl`; they find them themselves.
 
 - **One module.** Run `$V run module-tests -- omlx_module`. The step `test_omlx_module` is `ok` with `OK`, about 25 s.
-- **All.** Run `$V run module-tests`. Steps: `test set` (21 test(s)), `throwaway copy` (its path), one step per test,
+- **All.** Run `$V run module-tests`. Steps: `test set` (22 test(s)), `throwaway copy` (its path), one step per test,
   `tests left flake.lock alone`, `worktree untouched`. On main (2026-11-17) three tests fail, see Gotchas.
 - **Proof.** Each test's `.err` file holds unittest's output; a failing step lists its `FAIL:` and `ERROR:` lines.
 

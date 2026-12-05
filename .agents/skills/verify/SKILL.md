@@ -52,7 +52,7 @@ Timings on the Mac Studio (aarch64-darwin, 2026-11-17, store warm):
 | `evaluate` | yes | ~40 s | gnarbox's NixOS evaluation (~15 s), mbp and studio (~9 s each) |
 | `build-darwin` | yes | ~2 s cached; minutes after a nixpkgs change | Building what the store lacks |
 | `flake-check` | yes | ~15 s | Evaluating the eight dev shells and gnarbox |
-| `module-tests` | no | ~10 min for all 21 | `test_pi_durable_module.py` (~5 min), `test_hermes_updater.py` (~75 s) |
+| `module-tests` | no | ~10 min for all 22 | `test_pi_durable_module.py` (~5 min), `test_hermes_updater.py` (~75 s) |
 
 A cold store after a `flake.lock` change can make `build-darwin` take far longer; that is downloading, not a hang.
 The step's `.err` file shows Nix's progress.
@@ -96,7 +96,7 @@ to catch are in `features/`. In short:
   untracked, not ignored, files to a fresh directory under `$TMPDIR` (`nix-verify-tests-*`) and runs every test there.
   The tests find the flake from their own path, so any lock update or file they write lands in the copy, which is
   removed after. The real `flake.lock` cannot be written. The journey fails when no test is found, when the full set
-  is not the 21 `features/module-tests.md` states, or when a test changed the copy's `flake.lock`.
+  is not the 22 `features/module-tests.md` states, or when a test changed the copy's `flake.lock`.
 
 Every journey ends with `worktree untouched`: every file in the worktree, ignored files included and only git's own
 metadata left out, has the same mode and SHA-256 after the run as before. A run that writes the lock, adds, removes

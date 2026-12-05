@@ -601,6 +601,15 @@ class NixUpdaterTests(unittest.TestCase):
                     if value is not None}
         self.assertEqual(calendar, {"Weekday": 0, "Hour": 5, "Minute": 0})
 
+    def test_matrix_notifications_are_disabled_on_studio(self):
+        # Automated Matrix notifications were retired in durable-pi-workspace#645.
+        self.assertFalse(eval_json("services.hermes.autoUpdate.notifications.enable"))
+        self.assertFalse(eval_json("services.hermes.headlessInstances.traci.autoUpdate.notifications.enable"))
+        self.assertFalse(eval_json("services.hermes-nas-backup.notifications.enable"))
+        self.assertNotIn("notify()", generated_updater())
+        backup_env = eval_json("launchd.user.agents.hermes-nas-backup.serviceConfig.EnvironmentVariables")
+        self.assertNotIn("NOTIFY_TARGET", backup_env)
+
     def test_backup_gate_resolves_adjacent_modules_and_requires_snapshot(self):
         script = generated_updater()
         [backup] = [body for body in re.findall(r"<<'PY'\n(.*?)\nPY", script, re.S)
