@@ -43,6 +43,7 @@
       artifact-shelf
       summit-point-gallery
       pi-durable
+      sgg-rex
       omlx
     ];
 
@@ -220,20 +221,17 @@
         alloyUrl = tailnetUrl monitoring.alloy.port;
         # Each Pi Durable workspace page, from its own Serve port. Each status
         # name is the page's content probe (services.monitoring.blackbox).
+        # SGG's deprecated web UI is retired (durable-pi-workspace#632): its
+        # operator UI lives in the dedicated `sgg-rex` Rex host while :8790
+        # stays served for `/api/*` and Prometheus's `SGG pre-review` `/metrics` probe.
         piDurableLinks =
-          servedLink piDurable.enable piDurable.page.tailscaleHttpsPort
+          servedLink piDurable.sampler.enable piDurable.sampler.tailscaleHttpsPort
             {
-              title = "SGG pre-review";
-              description = "Pre-reviews, dependencies and audit fixes";
-              icon = "🔎";
-              statusName = "SGG pre-review";
+              title = "Claude usage";
+              description = "Subscription use by workspace and week";
+              icon = "📈";
+              statusName = "Claude usage";
             }
-          ++ servedLink piDurable.sampler.enable piDurable.sampler.tailscaleHttpsPort {
-            title = "Claude usage";
-            description = "Subscription use by workspace and week";
-            icon = "📈";
-            statusName = "Claude usage";
-          }
           ++ servedLink piDurable.planning.enable piDurable.planning.tailscaleHttpsPort {
             title = "Planning";
             description = "Planning conversations and runs";
@@ -442,6 +440,12 @@
       # 10443, 11434, 12345 and 33000; nothing listened on 8791).
       tailscaleHttpsPort = 8791;
     };
+
+    # Dedicated SGG Rex host (durable-pi-workspace#632): supervises
+    # `sgg-rex-host.sh run` under launchd KeepAlive so the `SGG Pre-Review`
+    # session (Reviews, Dependencies, Audit Fixes, Feed & Metrics tabs running
+    # `~/.local/bin/sgg-tui`) stays online across reboots at `sgg-rex`.
+    services.sgg-rex.enable = true;
 
     # oMLX trial server (docs/omlx-glm53-trial.md): an on-demand, loopback-only
     # second inference runtime for GLM-5.3-Flash with SSD expert offload.

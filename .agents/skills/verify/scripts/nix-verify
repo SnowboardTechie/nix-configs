@@ -38,7 +38,7 @@ JOURNEYS = {
     "module-tests": ("opt-in", "Every scripts/test_*.py, or the ones named after --, in a throwaway copy; ~10 min for all"),
 }
 # The number of scripts/test_*.py that features/module-tests.md states. Change both together.
-EXPECTED_TESTS = 19
+EXPECTED_TESTS = 20
 SCRATCH_PREFIX = "nix-verify-tests-"
 SCRATCH_MARKER = "nix-verify-run.json"
 DEFAULT = [name for name, (kind, _) in JOURNEYS.items() if kind == "default"]

@@ -376,13 +376,17 @@ class StudioWiringTest(unittest.TestCase):
                 url = tile["statusCheckUrl"]
                 dotted[title] = load_module().probe_name_from_target(url)
         self.assertTrue(all(name in self.studio["probes"] for name in dotted.values()), dotted)
-        # Every service the Hermes watchdog checks keeps its dot.
+        # Every service with a Studio Home tile keeps its dot (SGG pre-review's
+        # web UI tile was retired for Rex in durable-pi-workspace#632 while its
+        # Prometheus content probe remains active on :8790/metrics).
         self.assertEqual(
-            {"Hermes Dashboard", "Open WebUI", "Grafana", "Artifact Shelf", "SGG pre-review", "Claude usage",
+            {"Hermes Dashboard", "Open WebUI", "Grafana", "Artifact Shelf", "Claude usage",
              "Planning", "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama",
              "Syncthing"},
             set(dotted.values()),
         )
+        self.assertIn("SGG pre-review", self.studio["probes"])
+        self.assertNotIn("SGG pre-review", self.conf["tiles"])
         self.assertEqual(self.conf["tiles"]["Tailscale"], {"statusCheck": "false"})
 
     def test_a_tile_without_a_probe_has_no_dot(self) -> None:
@@ -396,19 +400,19 @@ class StudioWiringTest(unittest.TestCase):
 
     def test_a_pi_durable_link_follows_its_service(self) -> None:
         # A page's link, like its probe, exists only while its service runs.
-        for setting, gone in (
-            ("sampler.enable = lib.mkForce false;", "Claude usage"),
+        for setting, gone, kept in (
+            ("sampler.enable = lib.mkForce false;", "Claude usage", "Planning"),
             ("forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false;"
              " planningSandbox.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false;"
-             " sggSandboxNetwork.enable = lib.mkForce false;", "Planning"),
-            ("planning.tailscaleHttpsPort = lib.mkForce null;", "Planning"),
+             " sggSandboxNetwork.enable = lib.mkForce false;", "Planning", "Claude usage"),
+            ("planning.tailscaleHttpsPort = lib.mkForce null;", "Planning", "Claude usage"),
         ):
             with self.subTest(gone=gone, setting=setting):
                 result = nix_eval(studio_dashy(f"{{ lib, ... }}: {{ services.pi-durable = {{ {setting} }}; }}"))
                 self.assertEqual(result["failed"], [])
                 tiles = dashy_conf(result["root"])["tiles"]
                 self.assertNotIn(gone, tiles)
-                self.assertIn("SGG pre-review", tiles)
+                self.assertIn(kept, tiles)
 
     def test_a_link_naming_no_probe_is_refused(self) -> None:
         result = nix_eval(studio_dashy(

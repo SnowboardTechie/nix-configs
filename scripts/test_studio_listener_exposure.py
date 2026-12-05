@@ -153,10 +153,12 @@ class DashyListenerTests(unittest.TestCase):
         self.assertNotIn("# === Dashy firewall ===", activation())
 
     def test_pi_durable_links_follow_the_served_pages(self):
+        # SGG's deprecated web UI is retired (durable-pi-workspace#632) in favor
+        # of the dedicated `sgg-rex` Rex host; only Claude usage and Planning
+        # retain web UI tiles on Studio Home.
         links = nix_eval_json(f"{STUDIO}.services.dashy.piDurableLinks")
         self.assertEqual(
             [
-                ("SGG pre-review", f"https://{TAILNET_HOST}:8790/", "SGG pre-review"),
                 ("Claude usage", f"https://{TAILNET_HOST}:8791/", "Claude usage"),
                 ("Planning", f"https://{TAILNET_HOST}:8792/", "Planning"),
             ],
@@ -164,9 +166,10 @@ class DashyListenerTests(unittest.TestCase):
         )
 
     def test_sgg_page_is_served_by_the_vm_supervisor_since_the_cut_over(self):
-        # SGG's cut-over (durable-pi-workspace#555): no host agent binds 8790;
-        # the VM supervisor's port forwarder does, on loopback, and the route,
-        # the probe and the link above stay on it.
+        # SGG's cut-over (durable-pi-workspace#555) and web UI retirement (#632):
+        # no host agent binds 8790; the VM supervisor's port forwarder serves
+        # `/api/*` and `/metrics` on loopback 8790, so the Serve route and the
+        # `SGG pre-review` Prometheus probe stay while the Studio Home web tile is gone.
         self.assertFalse(nix_eval_json(f"{STUDIO}.services.pi-durable.hostAgent"))
         agents = nix_eval_json(f"{STUDIO}.launchd.user.agents")
         self.assertNotIn("pi-durable-sgg", agents)

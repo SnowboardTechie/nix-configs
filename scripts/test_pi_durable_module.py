@@ -3519,15 +3519,15 @@ class HostAgent(unittest.TestCase):
             expr = f"config.launchd.user.agents.{agent}.serviceConfig"
             self.assertEqual(studio(self.ON, expr), studio(self.OFF, expr))
 
-    def test_off_keeps_the_route_the_probe_and_the_link_on_8790(self):
+    def test_off_keeps_the_route_and_the_probe_on_8790_without_retired_web_tile(self):
         off = studio(self.OFF, SUMMARY)
         self.assertIn("8790 http://127.0.0.1:8790", off["activation"])
         self.assertEqual(1, off["activation"].count("# === pi-durable standing page via Tailscale Serve ==="))
         self.assertEqual({"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total"},
                          studio(self.OFF, self.PROBE))
         self.assertEqual(studio(self.ON, self.PROBE), studio(self.OFF, self.PROBE))
-        self.assertIn({"title": "SGG pre-review", "url": "https://bryans-mac-studio.tail5ba690.ts.net:8790/"},
-                      studio(self.OFF, self.LINKS))
+        # SGG's deprecated web UI tile is retired in favor of Rex (durable-pi-workspace#632).
+        self.assertNotIn("SGG pre-review", [link["title"] for link in studio(self.OFF, self.LINKS)])
         self.assertEqual(studio(self.ON, self.LINKS), studio(self.OFF, self.LINKS))
 
     def test_off_takes_the_model_proxy_and_push_listener_out_of_the_sandbox_anchor_alone(self):
