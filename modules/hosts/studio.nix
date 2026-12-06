@@ -72,7 +72,7 @@
 
     services.ollama = {
       enable = true;
-      contextLength = 65536;
+      contextLength = 1048576;
       numParallel = 1;
       tailscaleServe = true;
     };
