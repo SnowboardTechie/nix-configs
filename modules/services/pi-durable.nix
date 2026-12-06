@@ -33,6 +33,24 @@
 # for planning's sandbox VMs alone, with a pf anchor that passes it to its own
 # sandbox proxy (a tinyproxy on its gateway) and the Forgejo proxy's port, and
 # nothing else.
+# And SGG's service and sandbox networks (durable-pi-workspace#555): internal VM
+# networks of SGG's own, apart from the legacy sandbox network, with their own
+# pf anchors (`103` and `104`). With `sggServiceNetwork.mailProxy` and
+# `sggServiceNetwork.calendarProxy`, SGG's service network also reaches the Mail
+# proxy and Calendar proxy on its gateway (never the Search proxy or Reminders
+# proxy).
+# And the capability host proxies (durable-pi-workspace#495, #496, #555): the
+# Search proxy (8901) and Mail proxy (8902) on Nix's Node (sharing its one
+# firewall exception), and the Reminders proxy (8903) and Calendar proxy (8904)
+# as signed Swift binaries started directly by launchd (never through a wrapper,
+# so macOS TCC keeps each EventKit grant bound to its binary path), each with
+# its own firewall exception.
+# And second-brain's service and sandbox networks: two further internal VM
+# networks with pf anchors `105` and `106`. The service network reaches the
+# model proxy, the Forgejo proxy, its SSH port forwarders and whichever
+# capability host proxies are enabled on it (never a sandbox proxy, replay proxy
+# or GitHub proxy); the sandbox network reaches only its own tinyproxy (package
+# hosts only, never GitHub) and the Forgejo proxy.
 # And the VM networks' anchors (durable-pi-workspace#418): one agent per
 # network that keeps an idle, detached VM attached to it, so Apple `container`
 # never takes the network's bridge down and gives its unit to another network.
@@ -135,10 +153,41 @@
       node = "${pkgs.nodejs-slim_24}/bin/node";
       # Each proxy or broker listening on a gateway needs that one exception.
       # The supervisor listens on loopback and needs none for that.
-      # none. The exception is per binary (socketfilterfw takes a path, never
-      # an address), so one covers every address a listener binds.
+      # The exception is per binary (socketfilterfw takes a path, never an
+      # address), so one covers every address a listener binds.
       nodeListens = cfg.modelProxy.enable || cfg.githubProxy.enable
-        || cfg.forgeBroker.enable;
+        || cfg.forgeBroker.enable || cfg.searchProxy.enable
+        || cfg.mailProxy.enable;
+      # Each tinyproxy listener on a gateway needs that one exception.
+      # The exception is per binary (socketfilterfw takes a path, never an
+      # address), so one covers every tinyproxy listener without coupling it to
+      # the legacy `proxy.listenAddress` listener.
+      tinyproxyListens = cfg.enable && (
+        cfg.proxy.listenAddress != null
+        || cfg.planningSandbox.enable
+        || cfg.sggSandboxNetwork.enable
+        || cfg.secondBrainSandboxNetwork.enable
+      );
+      # All four capability host proxy ports, unconditionally reserved against
+      # smuggling through unrelated VM networks even while a proxy is disabled.
+      capabilityProxyPorts = [
+        cfg.searchProxy.port
+        cfg.mailProxy.port
+        cfg.remindersProxy.port
+        cfg.calendarProxy.port
+      ];
+
+      # Normalized absolute file path with no whitespace, newlines, `.`/`..`
+      # segments or shell metacharacters: safe in launchd ProgramArguments and
+      # activation firewall commands.
+      isSafeAbsolutePath = s:
+        let
+          segments = lib.splitString "/" (lib.removePrefix "/" s);
+        in
+        lib.hasPrefix "/" s
+        && !lib.hasSuffix "/" s
+        && segments != [ ]
+        && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+-]+" seg != null) segments;
 
       # Canonical dotted-quad only (octets 0-255, no leading zeros, whitespace
       # or newline), so a value can never widen or add a tinyproxy directive.
@@ -250,6 +299,19 @@
         Filter "${pkgs.writeText "pi-durable-sgg-sandbox-replay-proxy-allowlist" (lib.concatLines cfg.sggSandboxNetwork.replayProxy.allowedDomains)}"
       '';
 
+      # Second-brain's sandbox proxy: the planning sandbox proxy's shape on
+      # second-brain's sandbox network's gateway, with its own clients and
+      # allowlist (package registries only; never GitHub or open web).
+      secondBrainSandboxProxyConfig = pkgs.writeText "pi-durable-second-brain-sandbox-tinyproxy.conf" ''
+        Listen ${toString cfg.secondBrainSandboxNetwork.listenAddress}
+        Port ${toString cfg.secondBrainSandboxNetwork.sandboxProxy.port}
+        ${lib.concatMapStrings (client: "Allow ${client}\n") cfg.secondBrainSandboxNetwork.allowedClients}
+        ConnectPort 443
+        FilterType fnmatch
+        FilterDefaultDeny Yes
+        Filter "${pkgs.writeText "pi-durable-second-brain-sandbox-proxy-allowlist" (lib.concatLines cfg.secondBrainSandboxNetwork.sandboxProxy.allowedDomains)}"
+      '';
+
       # The sandbox network reaches tinyproxy on its gateway and nothing else:
       # no service of this host on any address (gateway, LAN, tailnet), no
       # LAN, tailnet or internet. Without it, a VM on the network reached every
@@ -334,6 +396,15 @@
       # anchor's `in` rules match.
       planningSandboxPfAnchor = "com.apple/102.pi-durable-planning-sandbox";
       planningSandboxPorts = [ cfg.planningSandbox.sandboxProxy.port cfg.forgeBroker.port ];
+      planningSandboxNever = [
+        cfg.forgeBroker.port
+        cfg.modelProxy.port
+        cfg.githubProxy.port
+        cfg.githubProxy.serviceListener.port
+        cfg.githubProxy.readListener.port
+      ] ++ capabilityProxyPorts
+        ++ pagePorts
+        ++ cfg.planning.workspaceRelayPorts;
       planningSandboxPfRules = pkgs.writeText "pi-durable-planning-sandbox.pf" (confinement {
         title = "Pi Durable planning sandbox network isolation";
         clients = cfg.planningSandbox.allowedClients;
@@ -345,12 +416,27 @@
 
       # SGG's service network (durable-pi-workspace#555), a fourth anchor: its
       # service VM reaches the model proxy, the GitHub proxy's service
-      # listener, the Forgejo proxy and the SSH port forwarders for SGG's
-      # sandbox VMs on its gateway, and nothing else. No sandbox proxy: a
-      # service VM reaches nothing outside the host proxies.
+      # listener, the Forgejo proxy, the SSH port forwarders for SGG's sandbox
+      # VMs and (when enabled on it) the Mail proxy and Calendar proxy on its
+      # gateway, and nothing else. No sandbox proxy, Search proxy or Reminders
+      # proxy.
       sggServicePfAnchor = "com.apple/103.pi-durable-sgg-service";
       sggServicePorts = [ cfg.modelProxy.port cfg.githubProxy.serviceListener.port cfg.forgeBroker.port ]
-        ++ cfg.sggServiceNetwork.portForwarderPorts;
+        ++ cfg.sggServiceNetwork.portForwarderPorts
+        ++ lib.optional cfg.sggServiceNetwork.mailProxy cfg.mailProxy.port
+        ++ lib.optional cfg.sggServiceNetwork.calendarProxy cfg.calendarProxy.port;
+      sggServiceNever = [
+        cfg.proxy.port
+        cfg.githubProxy.port
+        cfg.githubProxy.readListener.port
+        cfg.replayProxy.port
+        cfg.sggSandboxNetwork.sandboxProxy.port
+        cfg.sggSandboxNetwork.replayProxy.port
+        cfg.searchProxy.port
+        cfg.remindersProxy.port
+      ] ++ pagePorts
+        ++ lib.optional (!cfg.sggServiceNetwork.mailProxy) cfg.mailProxy.port
+        ++ lib.optional (!cfg.sggServiceNetwork.calendarProxy) cfg.calendarProxy.port;
       sggServicePfRules = pkgs.writeText "pi-durable-sgg-service.pf" (confinement {
         title = "Pi Durable SGG service network isolation";
         clients = cfg.sggServiceNetwork.allowedClients;
@@ -368,9 +454,10 @@
       # sandbox proxy, on the host, connects to it (from the gateway address
       # over lo0, which no anchor filters), so a sandbox VM reaches the read
       # route only through the sandbox proxy's upstream. Never the model proxy,
-      # the service listener or a port forwarder: assertions refuse them. The
-      # SSH port forwarders' connections to a sandbox VM's port 22 go out from
-      # this host, which no anchor's `in` rules match.
+      # the service listener, a capability proxy, a page port or a port
+      # forwarder: assertions refuse them. The SSH port forwarders' connections
+      # to a sandbox VM's port 22 go out from this host, which no anchor's `in`
+      # rules match.
       sggSandboxPfAnchor = "com.apple/104.pi-durable-sgg-sandbox";
       sggSandboxPorts = [ cfg.sggSandboxNetwork.sandboxProxy.port cfg.sggSandboxNetwork.replayProxy.port cfg.forgeBroker.port cfg.githubProxy.port ];
       sggSandboxPfRules = pkgs.writeText "pi-durable-sgg-sandbox.pf" (confinement {
@@ -382,8 +469,77 @@
       });
       sggSandboxPfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" sggSandboxPfAnchor "${sggSandboxPfRules}" "/var/run/pi-durable-sgg-sandbox-pf.token" ];
       # Ports SGG's sandbox network must never reach on its gateway.
-      sggSandboxNever = [ cfg.modelProxy.port cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port ]
+      sggSandboxNever = [
+        cfg.modelProxy.port
+        cfg.githubProxy.serviceListener.port
+        cfg.githubProxy.readListener.port
+      ] ++ capabilityProxyPorts
+        ++ pagePorts
         ++ cfg.sggServiceNetwork.portForwarderPorts;
+
+      # Second-brain's service network, a sixth anchor: its service VM reaches
+      # the model proxy, the Forgejo proxy, the SSH port forwarders for its
+      # sandbox VM and whichever capability host proxies are enabled on it
+      # (Search, Mail, Reminders, Calendar) on its gateway, and nothing else.
+      # Never a sandbox proxy, replay proxy or GitHub proxy.
+      secondBrainServicePfAnchor = "com.apple/105.pi-durable-second-brain-service";
+      secondBrainServicePorts = [ cfg.modelProxy.port cfg.forgeBroker.port ]
+        ++ cfg.secondBrainServiceNetwork.portForwarderPorts
+        ++ lib.optional cfg.secondBrainServiceNetwork.searchProxy cfg.searchProxy.port
+        ++ lib.optional cfg.secondBrainServiceNetwork.mailProxy cfg.mailProxy.port
+        ++ lib.optional cfg.secondBrainServiceNetwork.remindersProxy cfg.remindersProxy.port
+        ++ lib.optional cfg.secondBrainServiceNetwork.calendarProxy cfg.calendarProxy.port;
+      secondBrainServiceNever = [
+        cfg.proxy.port
+        cfg.replayProxy.port
+        cfg.githubProxy.port
+        cfg.githubProxy.serviceListener.port
+        cfg.githubProxy.readListener.port
+        cfg.secondBrainSandboxNetwork.sandboxProxy.port
+      ] ++ pagePorts
+        ++ lib.optional cfg.planningSandbox.enable cfg.planningSandbox.sandboxProxy.port
+        ++ lib.optionals cfg.sggSandboxNetwork.enable [
+          cfg.sggSandboxNetwork.sandboxProxy.port
+          cfg.sggSandboxNetwork.replayProxy.port
+        ]
+        ++ lib.optional (!cfg.secondBrainServiceNetwork.searchProxy) cfg.searchProxy.port
+        ++ lib.optional (!cfg.secondBrainServiceNetwork.mailProxy) cfg.mailProxy.port
+        ++ lib.optional (!cfg.secondBrainServiceNetwork.remindersProxy) cfg.remindersProxy.port
+        ++ lib.optional (!cfg.secondBrainServiceNetwork.calendarProxy) cfg.calendarProxy.port;
+      secondBrainServicePfRules = pkgs.writeText "pi-durable-second-brain-service.pf" (confinement {
+        title = "Pi Durable second-brain service network isolation";
+        clients = cfg.secondBrainServiceNetwork.allowedClients;
+        address = cfg.secondBrainServiceNetwork.listenAddress;
+        ports = secondBrainServicePorts;
+        inherit (cfg.secondBrainServiceNetwork) ipv6Subnet;
+      });
+      secondBrainServicePfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" secondBrainServicePfAnchor "${secondBrainServicePfRules}" "/var/run/pi-durable-second-brain-service-pf.token" ];
+
+      # Second-brain's sandbox network, a seventh anchor: its sandbox VM
+      # reaches only its own sandbox proxy (package registries only) and the
+      # Forgejo proxy on its gateway, and nothing else. Never the model proxy,
+      # any capability host proxy, the GitHub proxy or a port forwarder.
+      secondBrainSandboxPfAnchor = "com.apple/106.pi-durable-second-brain-sandbox";
+      secondBrainSandboxPorts = [ cfg.secondBrainSandboxNetwork.sandboxProxy.port cfg.forgeBroker.port ];
+      secondBrainSandboxNever = [
+        cfg.modelProxy.port
+        cfg.githubProxy.port
+        cfg.githubProxy.serviceListener.port
+        cfg.githubProxy.readListener.port
+        cfg.searchProxy.port
+        cfg.mailProxy.port
+        cfg.remindersProxy.port
+        cfg.calendarProxy.port
+      ] ++ pagePorts
+        ++ cfg.secondBrainServiceNetwork.portForwarderPorts;
+      secondBrainSandboxPfRules = pkgs.writeText "pi-durable-second-brain-sandbox.pf" (confinement {
+        title = "Pi Durable second-brain sandbox network isolation";
+        clients = cfg.secondBrainSandboxNetwork.allowedClients;
+        address = cfg.secondBrainSandboxNetwork.listenAddress;
+        ports = secondBrainSandboxPorts;
+        inherit (cfg.secondBrainSandboxNetwork) ipv6Subnet;
+      });
+      secondBrainSandboxPfLoader = [ "${pkgs.bash}/bin/bash" "${./pi-durable-pf.sh}" "/sbin/pfctl" secondBrainSandboxPfAnchor "${secondBrainSandboxPfRules}" "/var/run/pi-durable-second-brain-sandbox-pf.token" ];
 
       # pf rules do not survive a restart, and nix-darwin does not re-run
       # activation at boot. Retried until the anchor is loaded and checked.
@@ -411,11 +567,63 @@
         ++ lib.optional cfg.sampler.enable cfg.sampler.port
         ++ lib.optional cfg.planning.enable cfg.planning.relayPort;
 
+      # Ports already owned by existing host proxies, pages, sandbox proxies
+      # and port forwarders; capability host proxies must never collide with
+      # any of them or with each other.
+      nonCapabilityReservedPorts = [ cfg.proxy.port ]
+        ++ pagePorts
+        ++ lib.optional cfg.modelProxy.enable cfg.modelProxy.port
+        ++ lib.optionals cfg.githubProxy.enable [
+          cfg.githubProxy.port
+          cfg.githubProxy.serviceListener.port
+          cfg.githubProxy.readListener.port
+        ]
+        ++ lib.optional cfg.replayProxy.enable cfg.replayProxy.port
+        ++ lib.optional cfg.forgeBroker.enable cfg.forgeBroker.port
+        ++ lib.optionals cfg.planning.enable cfg.planning.workspaceRelayPorts
+        ++ lib.optional cfg.planningSandbox.enable cfg.planningSandbox.sandboxProxy.port
+        ++ lib.optionals cfg.sggServiceNetwork.enable cfg.sggServiceNetwork.portForwarderPorts
+        ++ lib.optionals cfg.sggSandboxNetwork.enable [
+          cfg.sggSandboxNetwork.sandboxProxy.port
+          cfg.sggSandboxNetwork.replayProxy.port
+        ]
+        ++ lib.optionals cfg.secondBrainServiceNetwork.enable cfg.secondBrainServiceNetwork.portForwarderPorts
+        ++ lib.optional cfg.secondBrainSandboxNetwork.enable cfg.secondBrainSandboxNetwork.sandboxProxy.port;
+      otherCapabilityProxyPorts = name:
+        lib.optional (name != "searchProxy" && cfg.searchProxy.enable) cfg.searchProxy.port
+        ++ lib.optional (name != "mailProxy" && cfg.mailProxy.enable) cfg.mailProxy.port
+        ++ lib.optional (name != "remindersProxy" && cfg.remindersProxy.enable) cfg.remindersProxy.port
+        ++ lib.optional (name != "calendarProxy" && cfg.calendarProxy.enable) cfg.calendarProxy.port;
+      otherCapabilityConfigFiles = name:
+        lib.optional (name != "searchProxy" && cfg.searchProxy.enable) cfg.searchProxy.configFile
+        ++ lib.optional (name != "mailProxy" && cfg.mailProxy.enable) cfg.mailProxy.configFile
+        ++ lib.optional (name != "remindersProxy" && cfg.remindersProxy.enable) cfg.remindersProxy.configFile
+        ++ lib.optional (name != "calendarProxy" && cfg.calendarProxy.enable) cfg.calendarProxy.configFile;
+
+      # Every active internal VM network's addresses, for cross-network
+      # uniqueness assertions.
+      otherVmNetworks = name:
+        lib.filter (n: n.name != name && n.on) [
+          { name = "proxy"; on = cfg.enable && cfg.proxy.listenAddress != null; inherit (cfg.proxy) listenAddress allowedClients ipv6Subnet; }
+          { name = "planning"; on = cfg.enable && cfg.planning.enable; inherit (cfg.planning) listenAddress allowedClients ipv6Subnet; }
+          { name = "planningSandbox"; on = cfg.enable && cfg.planningSandbox.enable; inherit (cfg.planningSandbox) listenAddress allowedClients ipv6Subnet; }
+          { name = "sggServiceNetwork"; on = cfg.enable && cfg.sggServiceNetwork.enable; inherit (cfg.sggServiceNetwork) listenAddress allowedClients ipv6Subnet; }
+          { name = "sggSandboxNetwork"; on = cfg.enable && cfg.sggSandboxNetwork.enable; inherit (cfg.sggSandboxNetwork) listenAddress allowedClients ipv6Subnet; }
+          { name = "secondBrainServiceNetwork"; on = cfg.enable && cfg.secondBrainServiceNetwork.enable; inherit (cfg.secondBrainServiceNetwork) listenAddress allowedClients ipv6Subnet; }
+          { name = "secondBrainSandboxNetwork"; on = cfg.enable && cfg.secondBrainSandboxNetwork.enable; inherit (cfg.secondBrainSandboxNetwork) listenAddress allowedClients ipv6Subnet; }
+        ];
+      networkCollidesWith = net: others:
+        (net.listenAddress != null && lib.elem net.listenAddress (map (o: o.listenAddress) others))
+        || lib.any (client: lib.elem client (lib.concatMap (o: o.allowedClients) others)) net.allowedClients
+        || (net.ipv6Subnet != null && lib.elem net.ipv6Subnet (map (o: o.ipv6Subnet) others));
+
       # The VM networks' anchors (durable-pi-workspace#418): one per network
       # that is named, the sandbox's with the sandbox proxy, the planning
       # service network's with `planning`, planning's sandbox network's
-      # with `planningSandbox`, and SGG's service and sandbox networks' with
-      # `sggServiceNetwork` and `sggSandboxNetwork`. Each keeps an idle, detached VM
+      # with `planningSandbox`, SGG's service and sandbox networks' with
+      # `sggServiceNetwork` and `sggSandboxNetwork`, and second-brain's service
+      # and sandbox networks' with `secondBrainServiceNetwork` and
+      # `secondBrainSandboxNetwork`. Each keeps an idle, detached VM
       # attached, so the network's vmnet bridge (and gateway) stays up from
       # before anything else uses it and its unit is never given to another
       # network. The agent only starts the VM when it isn't running and
@@ -426,6 +634,8 @@
         { on = cfg.enable && cfg.planningSandbox.enable; inherit (cfg.planningSandbox) network listenAddress; }
         { on = cfg.enable && cfg.sggServiceNetwork.enable; inherit (cfg.sggServiceNetwork) network listenAddress; }
         { on = cfg.enable && cfg.sggSandboxNetwork.enable; inherit (cfg.sggSandboxNetwork) network listenAddress; }
+        { on = cfg.enable && cfg.secondBrainServiceNetwork.enable; inherit (cfg.secondBrainServiceNetwork) network listenAddress; }
+        { on = cfg.enable && cfg.secondBrainSandboxNetwork.enable; inherit (cfg.secondBrainSandboxNetwork) network listenAddress; }
       ];
       netAnchorNetworks = map (n: n.network) anchored;
       netAnchorGateways = map (n: n.listenAddress) anchored;
@@ -433,7 +643,8 @@
       # Each network with its gateway and the gateways of the networks whose
       # anchors come before it, in this fixed order: the sandbox's, the
       # planning network's, planning's sandbox network's, SGG's service
-      # network's, then SGG's sandbox network's (the order the networks were
+      # network's, SGG's sandbox network's, second-brain's service network's,
+      # then second-brain's sandbox network's (the order the networks were
       # made in, so a running Studio's existing anchors keep their arguments
       # and the new ones come after them). An anchor that
       # has to start a VM waits for every earlier gateway first, so two
@@ -900,6 +1111,136 @@
           };
         };
 
+        searchProxy = {
+          enable = lib.mkEnableOption ''
+            the Search proxy (durable-pi-workspace#496): the host proxy in
+            front of web search and page fetches. Service VMs reach it on their
+            service network's gateway with a workspace service grant, and it
+            alone reads the search capability provider's API key. It binds every
+            gateway listed in `configFile` at `port`; pf decides which service
+            network reaches it. Runs on Nix's Node (sharing its application
+            firewall exception). Exits 1 until `configFile` exists'';
+          port = lib.mkOption {
+            type = lib.types.port;
+            default = 8901;
+            description = ''
+              Port the Search proxy listens on at each configured service
+              network gateway. Must equal `listen.port` in `configFile` (its
+              default, 8901).
+            '';
+          };
+          configFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.config/pi-durable/search-proxy.json";
+            description = ''
+              Absolute normalized path to the Search proxy's JSON configuration
+              file (passed to `search-main.js run --config`).
+            '';
+          };
+        };
+
+        mailProxy = {
+          enable = lib.mkEnableOption ''
+            the Mail proxy (durable-pi-workspace#495, #555): the host proxy in
+            front of the mail capability provider (IMAP read + draft creation,
+            never send, delete or move). Service VMs reach it on their service
+            network's gateway with a workspace service grant, and it alone
+            reads the app-specific passwords. It binds every gateway listed in
+            `configFile` at `port`; pf decides which service network reaches
+            it. Runs on Nix's Node (sharing its application firewall
+            exception). Exits 1 until `configFile` exists'';
+          port = lib.mkOption {
+            type = lib.types.port;
+            default = 8902;
+            description = ''
+              Port the Mail proxy listens on at each configured service network
+              gateway. Must equal `listen.port` in `configFile` (default 8902).
+            '';
+          };
+          configFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.config/pi-durable/mail-proxy.json";
+            description = ''
+              Absolute normalized path to the Mail proxy's JSON configuration
+              file (passed to `mail-main.js serve --config`).
+            '';
+          };
+        };
+
+        remindersProxy = {
+          enable = lib.mkEnableOption ''
+            the Reminders proxy (durable-pi-workspace#495, #555): the host
+            proxy in front of the reminders capability provider, run directly
+            from its signed Swift binary (never via a wrapper, so macOS TCC
+            keeps EventKit permission bound to that exact binary path). It
+            binds every gateway listed in `configFile` at `port`; pf decides
+            which service network reaches it. Exits 2 until `configFile`
+            exists and exits until Reminders access is granted'';
+          port = lib.mkOption {
+            type = lib.types.port;
+            default = 8903;
+            description = ''
+              Port the Reminders proxy listens on at each configured service
+              network gateway. Must equal `listen.port` in `configFile`
+              (default 8903).
+            '';
+          };
+          binary = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/bin/reminders-proxy";
+            description = ''
+              Fixed absolute normalized path to the signed `reminders-proxy`
+              binary. Launchd executes this path directly and activation adds a
+              macOS application firewall exception for it.
+            '';
+          };
+          configFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.config/pi-durable/reminders-proxy.json";
+            description = ''
+              Absolute normalized path to the Reminders proxy's JSON
+              configuration file (passed to `reminders-proxy serve --config`).
+            '';
+          };
+        };
+
+        calendarProxy = {
+          enable = lib.mkEnableOption ''
+            the Calendar proxy (durable-pi-workspace#495, #555): the host proxy
+            in front of the calendar capability provider, run directly from its
+            signed Swift binary (never via a wrapper, so macOS TCC keeps
+            EventKit permission bound to that exact binary path). It binds
+            every gateway listed in `configFile` at `port`; pf decides which
+            service network reaches it. Exits 2 until `configFile` exists and
+            exits until Calendar access is granted'';
+          port = lib.mkOption {
+            type = lib.types.port;
+            default = 8904;
+            description = ''
+              Port the Calendar proxy listens on at each configured service
+              network gateway. Must equal `listen.port` in `configFile`
+              (default 8904).
+            '';
+          };
+          binary = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/bin/calendar-proxy";
+            description = ''
+              Fixed absolute normalized path to the signed `calendar-proxy`
+              binary. Launchd executes this path directly and activation adds a
+              macOS application firewall exception for it.
+            '';
+          };
+          configFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.config/pi-durable/calendar-proxy.json";
+            description = ''
+              Absolute normalized path to the Calendar proxy's JSON
+              configuration file (passed to `calendar-proxy serve --config`).
+            '';
+          };
+        };
+
         planning = {
           network = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
@@ -1122,6 +1463,19 @@
               there from this module.
             '';
           };
+          mailProxy = lib.mkEnableOption ''
+            SGG's service network pass to the Mail proxy: its anchor passes
+            `allowedClients` to `listenAddress` at `mailProxy.port`, after
+            `portForwarderPorts`, so SGG's service VM reaches the Mail proxy on
+            this gateway once mail-proxy.json's `listen.hosts` names it.
+            Requires `mailProxy.enable` and `sggServiceNetwork.enable`'';
+          calendarProxy = lib.mkEnableOption ''
+            SGG's service network pass to the Calendar proxy: its anchor passes
+            `allowedClients` to `listenAddress` at `calendarProxy.port`, after
+            `portForwarderPorts` (and `mailProxy.port` when enabled), so SGG's
+            service VM reaches the Calendar proxy on this gateway once
+            calendar-proxy.json's `listen.hosts` names it. Requires
+            `calendarProxy.enable` and `sggServiceNetwork.enable`'';
         };
 
         sggSandboxNetwork = {
@@ -1223,6 +1577,168 @@
                 "files.pythonhosted.org"
               ];
               description = "Exact lowercase hostnames the replay VM may reach through this replay proxy, never a GitHub host or the read hostname; every other destination is refused.";
+            };
+          };
+        };
+
+        secondBrainServiceNetwork = {
+          enable = lib.mkEnableOption ''
+            second-brain's service network (durable-pi-workspace#480, #495): an
+            internal VM network of its own for second-brain's service VM
+            (`pi-second-brain-vm`). Adds its anchor VM (with `network`) and a
+            pf anchor (`com.apple/105.pi-durable-second-brain-service`) that
+            passes its clients to the model proxy, the Forgejo proxy,
+            `portForwarderPorts` and whichever capability host proxies
+            (`searchProxy`, `mailProxy`, `remindersProxy`, `calendarProxy`) are
+            enabled on it, and refuses them everything else. Never a sandbox
+            proxy, replay proxy or GitHub proxy. Requires `enable`,
+            `modelProxy` and `forgeBroker`; each host proxy binds this gateway
+            only once its config's `listen` names it'';
+          network = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            example = "pi-durable-second-brain-service";
+            description = ''
+              Name of second-brain's service network, whose gateway is
+              `listenAddress`. Set: an agent keeps an idle, detached anchor VM
+              (`net-anchor-<network>`, `netAnchor.image`) attached to it, after
+              the earlier networks' anchors, only with `enable`. Null: no
+              agent; a running VM is left running.
+            '';
+          };
+          listenAddress = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            example = "192.168.133.1";
+            description = ''
+              Gateway IPv4 address of second-brain's service network
+              (`container network create --internal`), where the host proxies
+              and the SSH port forwarder listen for the service VM. Required
+              with `enable`; never another network's.
+            '';
+          };
+          allowedClients = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            example = [ "192.168.133.0/24" ];
+            description = ''
+              Addresses or CIDR ranges of second-brain's service network: its
+              subnet. pf passes them to the listed ports and refuses them
+              everything else.
+            '';
+          };
+          ipv6Subnet = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = ''
+              The network's IPv6 prefix (`container network inspect`:
+              `ipv6Subnet`); pf refuses it everything. Required with `enable`.
+            '';
+          };
+          portForwarderPorts = lib.mkOption {
+            type = lib.types.listOf lib.types.port;
+            default = [ 8896 ];
+            example = [ 8896 ];
+            description = ''
+              Ports on second-brain's service network's gateway where the SSH
+              port forwarder for second-brain's sandbox VM (`pi-second-brain-work`)
+              listens for the service VM. Never passed by second-brain's
+              sandbox network's anchor. Nothing listens there from this module.
+            '';
+          };
+          searchProxy = lib.mkEnableOption ''
+            second-brain's service network pass to the Search proxy
+            (`searchProxy.port`). Requires `searchProxy.enable` and
+            `secondBrainServiceNetwork.enable`'';
+          mailProxy = lib.mkEnableOption ''
+            second-brain's service network pass to the Mail proxy
+            (`mailProxy.port`). Requires `mailProxy.enable` and
+            `secondBrainServiceNetwork.enable`'';
+          remindersProxy = lib.mkEnableOption ''
+            second-brain's service network pass to the Reminders proxy
+            (`remindersProxy.port`). Requires `remindersProxy.enable` and
+            `secondBrainServiceNetwork.enable`'';
+          calendarProxy = lib.mkEnableOption ''
+            second-brain's service network pass to the Calendar proxy
+            (`calendarProxy.port`). Requires `calendarProxy.enable` and
+            `secondBrainServiceNetwork.enable`'';
+        };
+
+        secondBrainSandboxNetwork = {
+          enable = lib.mkEnableOption ''
+            second-brain's sandbox network (durable-pi-workspace#480): an
+            internal VM network of its own for second-brain's work sandbox VM
+            (`pi-second-brain-work`), kept apart from every other VM network.
+            Adds its anchor VM (with `network`), its sandbox proxy (tinyproxy,
+            package registries only) on its gateway, and a pf anchor
+            (`com.apple/106.pi-durable-second-brain-sandbox`) that passes its
+            clients to that sandbox proxy and the Forgejo proxy
+            (`forgeBroker.port`) on its gateway and refuses them everything
+            else: never the model proxy, capability host proxies, GitHub proxy
+            or port forwarders. Requires `enable`, `secondBrainServiceNetwork`
+            and `forgeBroker`'';
+          network = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            example = "pi-durable-second-brain-sandbox";
+            description = ''
+              Name of second-brain's sandbox network, whose gateway is
+              `listenAddress`. Set: an agent keeps an idle, detached anchor VM
+              (`net-anchor-<network>`, `netAnchor.image`) attached to it, after
+              the earlier networks' anchors, only with `enable`. Null: no
+              agent; a running VM is left running.
+            '';
+          };
+          listenAddress = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            example = "192.168.134.1";
+            description = ''
+              Gateway IPv4 address of second-brain's sandbox network
+              (`container network create --internal`), where its sandbox proxy
+              and the Forgejo proxy listen. Required with `enable`; never
+              another network's.
+            '';
+          };
+          allowedClients = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            example = [ "192.168.134.0/24" ];
+            description = ''
+              Addresses or CIDR ranges of second-brain's sandbox network: its
+              subnet. pf passes them to the sandbox proxy and the Forgejo proxy
+              and refuses them everything else.
+            '';
+          };
+          ipv6Subnet = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = ''
+              The network's IPv6 prefix (`container network inspect`:
+              `ipv6Subnet`); pf refuses it everything. Required with `enable`.
+            '';
+          };
+          sandboxProxy = {
+            port = lib.mkOption {
+              type = lib.types.port;
+              default = 8888;
+              description = ''
+                Port of second-brain's sandbox proxy (tinyproxy) on
+                `listenAddress`; a sandbox VM's proxy is
+                http://<listenAddress>:<port>. The same number as the other
+                sandbox proxies, on another address.
+              '';
+            };
+            allowedDomains = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              # Package registries only; never GitHub or open web (an assertion
+              # refuses any GitHub host or wildcard).
+              default = [
+                "registry.npmjs.org"
+                "pypi.org"
+                "files.pythonhosted.org"
+              ];
+              description = "Exact lowercase hostnames second-brain's sandbox VM may reach through its sandbox proxy, never a GitHub host; every other destination is refused.";
             };
           };
         };
@@ -1348,6 +1864,10 @@
                 assertion = cfg.proxy.ipv6Subnet != null && isIpv6Subnet cfg.proxy.ipv6Subnet;
                 message = "services.pi-durable.proxy.ipv6Subnet must name the internal network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
               }
+              {
+                assertion = !(networkCollidesWith cfg.proxy (otherVmNetworks "proxy"));
+                message = "services.pi-durable.proxy's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (planning.*, planningSandbox.*, sggServiceNetwork.*, sggSandboxNetwork.*, secondBrainServiceNetwork.*, secondBrainSandboxNetwork.*): the sandbox network is its own";
+              }
             ];
 
             launchd.user.agents.pi-durable-proxy.serviceConfig = {
@@ -1361,9 +1881,6 @@
             };
 
             system.activationScripts.extraActivation.text = lib.mkAfter ''
-              # === pi-durable proxy firewall ===
-              /usr/libexec/ApplicationFirewall/socketfilterfw --add ${tinyproxy} >/dev/null 2>&1 || true
-              /usr/libexec/ApplicationFirewall/socketfilterfw --unblock ${tinyproxy} >/dev/null 2>&1 || true
               # === pi-durable sandbox isolation (pf) ===
               if ! ${lib.escapeShellArgs pfLoader}; then
                 echo "Failed to load the Pi Durable sandbox's pf anchor ${pfAnchor}" >&2
@@ -1446,6 +1963,17 @@
             # === pi-durable proxies' Node firewall ===
             /usr/libexec/ApplicationFirewall/socketfilterfw --add ${node} >/dev/null 2>&1 || true
             /usr/libexec/ApplicationFirewall/socketfilterfw --unblock ${node} >/dev/null 2>&1 || true
+          '';
+        })
+
+        # Every sandbox and replay proxy runs the same nixpkgs tinyproxy
+        # binary: one exception while any of them is enabled, independent of
+        # the legacy `proxy.listenAddress` listener.
+        (lib.mkIf tinyproxyListens {
+          system.activationScripts.extraActivation.text = lib.mkAfter ''
+            # === pi-durable proxy firewall ===
+            /usr/libexec/ApplicationFirewall/socketfilterfw --add ${tinyproxy} >/dev/null 2>&1 || true
+            /usr/libexec/ApplicationFirewall/socketfilterfw --unblock ${tinyproxy} >/dev/null 2>&1 || true
           '';
         })
 
@@ -1586,6 +2114,194 @@
           };
         })
 
+        # The Search proxy (durable-pi-workspace#496): on the proxies' Nix Node
+        # (sharing its one application firewall exception), binding every
+        # service network gateway named in its config file. Runs no child
+        # processes, so HOME only and no secret.
+        (lib.mkIf cfg.searchProxy.enable {
+          assertions = [
+            {
+              assertion = cfg.enable;
+              message = "services.pi-durable.searchProxy requires services.pi-durable.enable";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.searchProxy.configFile;
+              message = "services.pi-durable.searchProxy.configFile must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !lib.elem cfg.searchProxy.configFile (otherCapabilityConfigFiles "searchProxy");
+              message = "services.pi-durable.searchProxy.configFile must differ from the other capability host proxies' configFile paths";
+            }
+            {
+              assertion = !lib.elem cfg.searchProxy.port (nonCapabilityReservedPorts ++ otherCapabilityProxyPorts "searchProxy");
+              message = "services.pi-durable.searchProxy.port must differ from every other host proxy's, page's, sandbox proxy's and port forwarder's port";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-search-proxy.serviceConfig = {
+            ProgramArguments = [
+              node
+              "${checkout}/dist/workspaces/proxies/src/search-main.js"
+              "run"
+              "--config"
+              cfg.searchProxy.configFile
+            ];
+            EnvironmentVariables.HOME = home;
+            RunAtLoad = true;
+            KeepAlive = true;
+            StandardOutPath = "/tmp/pi-durable-search-proxy.log";
+            StandardErrorPath = "/tmp/pi-durable-search-proxy.error.log";
+          };
+        })
+
+        # The Mail proxy (durable-pi-workspace#495, #555): on the proxies' Nix
+        # Node (sharing its one application firewall exception), binding every
+        # service network gateway named in its config file. Reads app-specific
+        # passwords from 0600 secrets files itself; HOME only, no secret.
+        (lib.mkIf cfg.mailProxy.enable {
+          assertions = [
+            {
+              assertion = cfg.enable;
+              message = "services.pi-durable.mailProxy requires services.pi-durable.enable";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.mailProxy.configFile;
+              message = "services.pi-durable.mailProxy.configFile must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !lib.elem cfg.mailProxy.configFile (otherCapabilityConfigFiles "mailProxy");
+              message = "services.pi-durable.mailProxy.configFile must differ from the other capability host proxies' configFile paths";
+            }
+            {
+              assertion = !lib.elem cfg.mailProxy.port (nonCapabilityReservedPorts ++ otherCapabilityProxyPorts "mailProxy");
+              message = "services.pi-durable.mailProxy.port must differ from every other host proxy's, page's, sandbox proxy's and port forwarder's port";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-mail-proxy.serviceConfig = {
+            ProgramArguments = [
+              node
+              "${checkout}/dist/workspaces/proxies/src/mail-main.js"
+              "serve"
+              "--config"
+              cfg.mailProxy.configFile
+            ];
+            EnvironmentVariables.HOME = home;
+            RunAtLoad = true;
+            KeepAlive = true;
+            StandardOutPath = "/tmp/pi-durable-mail-proxy.log";
+            StandardErrorPath = "/tmp/pi-durable-mail-proxy.error.log";
+          };
+        })
+
+        # The Reminders proxy (durable-pi-workspace#495, #555): signed Swift
+        # EventKit binary executed directly by launchd (never through Node or a
+        # shell wrapper, so macOS TCC keeps the Reminders grant bound to this
+        # exact signed binary path), with its own application firewall
+        # exception.
+        (lib.mkIf cfg.remindersProxy.enable {
+          assertions = [
+            {
+              assertion = cfg.enable;
+              message = "services.pi-durable.remindersProxy requires services.pi-durable.enable";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.remindersProxy.binary;
+              message = "services.pi-durable.remindersProxy.binary must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !cfg.calendarProxy.enable || cfg.remindersProxy.binary != cfg.calendarProxy.binary;
+              message = "services.pi-durable.remindersProxy.binary must differ from services.pi-durable.calendarProxy.binary: each signed EventKit binary holds its own TCC grant";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.remindersProxy.configFile;
+              message = "services.pi-durable.remindersProxy.configFile must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !lib.elem cfg.remindersProxy.configFile (otherCapabilityConfigFiles "remindersProxy");
+              message = "services.pi-durable.remindersProxy.configFile must differ from the other capability host proxies' configFile paths";
+            }
+            {
+              assertion = !lib.elem cfg.remindersProxy.port (nonCapabilityReservedPorts ++ otherCapabilityProxyPorts "remindersProxy");
+              message = "services.pi-durable.remindersProxy.port must differ from every other host proxy's, page's, sandbox proxy's and port forwarder's port";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-reminders-proxy.serviceConfig = {
+            ProgramArguments = [
+              cfg.remindersProxy.binary
+              "serve"
+              "--config"
+              cfg.remindersProxy.configFile
+            ];
+            EnvironmentVariables.HOME = home;
+            RunAtLoad = true;
+            KeepAlive = true;
+            StandardOutPath = "/tmp/pi-durable-reminders-proxy.log";
+            StandardErrorPath = "/tmp/pi-durable-reminders-proxy.error.log";
+          };
+
+          system.activationScripts.extraActivation.text = lib.mkAfter ''
+            # === pi-durable Reminders proxy firewall ===
+            /usr/libexec/ApplicationFirewall/socketfilterfw --add ${lib.escapeShellArg cfg.remindersProxy.binary} >/dev/null 2>&1 || true
+            /usr/libexec/ApplicationFirewall/socketfilterfw --unblock ${lib.escapeShellArg cfg.remindersProxy.binary} >/dev/null 2>&1 || true
+          '';
+        })
+
+        # The Calendar proxy (durable-pi-workspace#495, #555): signed Swift
+        # EventKit binary executed directly by launchd (never through Node or a
+        # shell wrapper, so macOS TCC keeps the Calendar grant bound to this
+        # exact signed binary path), with its own application firewall
+        # exception.
+        (lib.mkIf cfg.calendarProxy.enable {
+          assertions = [
+            {
+              assertion = cfg.enable;
+              message = "services.pi-durable.calendarProxy requires services.pi-durable.enable";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.calendarProxy.binary;
+              message = "services.pi-durable.calendarProxy.binary must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !cfg.remindersProxy.enable || cfg.calendarProxy.binary != cfg.remindersProxy.binary;
+              message = "services.pi-durable.calendarProxy.binary must differ from services.pi-durable.remindersProxy.binary: each signed EventKit binary holds its own TCC grant";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.calendarProxy.configFile;
+              message = "services.pi-durable.calendarProxy.configFile must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !lib.elem cfg.calendarProxy.configFile (otherCapabilityConfigFiles "calendarProxy");
+              message = "services.pi-durable.calendarProxy.configFile must differ from the other capability host proxies' configFile paths";
+            }
+            {
+              assertion = !lib.elem cfg.calendarProxy.port (nonCapabilityReservedPorts ++ otherCapabilityProxyPorts "calendarProxy");
+              message = "services.pi-durable.calendarProxy.port must differ from every other host proxy's, page's, sandbox proxy's and port forwarder's port";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-calendar-proxy.serviceConfig = {
+            ProgramArguments = [
+              cfg.calendarProxy.binary
+              "serve"
+              "--config"
+              cfg.calendarProxy.configFile
+            ];
+            EnvironmentVariables.HOME = home;
+            RunAtLoad = true;
+            KeepAlive = true;
+            StandardOutPath = "/tmp/pi-durable-calendar-proxy.log";
+            StandardErrorPath = "/tmp/pi-durable-calendar-proxy.error.log";
+          };
+
+          system.activationScripts.extraActivation.text = lib.mkAfter ''
+            # === pi-durable Calendar proxy firewall ===
+            /usr/libexec/ApplicationFirewall/socketfilterfw --add ${lib.escapeShellArg cfg.calendarProxy.binary} >/dev/null 2>&1 || true
+            /usr/libexec/ApplicationFirewall/socketfilterfw --unblock ${lib.escapeShellArg cfg.calendarProxy.binary} >/dev/null 2>&1 || true
+          '';
+        })
+
         # The host side of planning on VMs: the planning network's pf anchor,
         # the content probe and the Serve route to the VM supervisor's port
         # forwarder for its page. The VM supervisor starts the service VM;
@@ -1610,10 +2326,8 @@
                 message = "services.pi-durable.planning.ipv6Subnet must name the planning service network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
               }
               {
-                assertion = cfg.planning.listenAddress != cfg.proxy.listenAddress
-                  && !lib.any (client: lib.elem client cfg.proxy.allowedClients) cfg.planning.allowedClients
-                  && cfg.planning.ipv6Subnet != cfg.proxy.ipv6Subnet;
-                message = "services.pi-durable.planning's listenAddress, allowedClients and ipv6Subnet must never equal the sandbox network's (proxy.*): the planning service network is its own";
+                assertion = !(networkCollidesWith cfg.planning (otherVmNetworks "planning"));
+                message = "services.pi-durable.planning's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planningSandbox.*, sggServiceNetwork.*, sggSandboxNetwork.*, secondBrainServiceNetwork.*, secondBrainSandboxNetwork.*): the planning service network is its own";
               }
               {
                 assertion = cfg.planning.relayPort != cfg.page.port && (!cfg.sampler.enable || cfg.planning.relayPort != cfg.sampler.port);
@@ -1624,9 +2338,9 @@
                 message = "services.pi-durable.planning.workspaceRelayPorts must never be passed by the sandbox network's pf anchor (proxy.port, modelProxy.port, githubProxy.port, replayProxy.port and forgeBroker.port): a sandbox must have no path to a relay";
               }
               {
-                assertion = !lib.any (port: lib.elem port planningBrokerPorts) cfg.planning.workspaceRelayPorts
+                assertion = !lib.any (port: lib.elem port (planningBrokerPorts ++ capabilityProxyPorts ++ [ cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port ] ++ pagePorts)) cfg.planning.workspaceRelayPorts
                   && lib.allUnique cfg.planning.workspaceRelayPorts;
-                message = "services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway (forgeBroker.port and each other)";
+                message = "services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway (forgeBroker.port and each other), capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), GitHub service/read listener ports and page ports";
               }
               {
                 assertion = cfg.planning.tailscaleHttpsPort == null || config.services.tailscale.enable;
@@ -1690,10 +2404,8 @@
               message = "services.pi-durable.planningSandbox.ipv6Subnet must name planning's sandbox network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
             }
             {
-              assertion = !lib.elem cfg.planningSandbox.listenAddress [ cfg.proxy.listenAddress cfg.planning.listenAddress ]
-                && !lib.any (client: lib.elem client (cfg.proxy.allowedClients ++ cfg.planning.allowedClients)) cfg.planningSandbox.allowedClients
-                && !lib.elem cfg.planningSandbox.ipv6Subnet [ cfg.proxy.ipv6Subnet cfg.planning.ipv6Subnet ];
-              message = "services.pi-durable.planningSandbox's listenAddress, allowedClients and ipv6Subnet must never equal the sandbox network's or the planning service network's (proxy.*, planning.*): planning's sandbox network is its own";
+              assertion = !(networkCollidesWith cfg.planningSandbox (otherVmNetworks "planningSandbox"));
+              message = "services.pi-durable.planningSandbox's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, sggServiceNetwork.*, sggSandboxNetwork.*, secondBrainServiceNetwork.*, secondBrainSandboxNetwork.*): planning's sandbox network is its own";
             }
             {
               assertion = lib.all (domain: builtins.match "[a-z0-9.-]+" domain != null) cfg.planningSandbox.sandboxProxy.allowedDomains;
@@ -1706,9 +2418,8 @@
             {
               # Its port is the anchor's only pass besides the Forgejo proxy's,
               # so it must never be one this network must not reach.
-              assertion = !lib.elem cfg.planningSandbox.sandboxProxy.port ([ cfg.forgeBroker.port cfg.modelProxy.port ]
-                ++ cfg.planning.workspaceRelayPorts);
-              message = "services.pi-durable.planningSandbox.sandboxProxy.port must differ from forgeBroker.port, modelProxy.port and planning.workspaceRelayPorts: the network reaches its sandbox proxy and the Forgejo proxy, and never the model proxy or a port forwarder";
+              assertion = !lib.elem cfg.planningSandbox.sandboxProxy.port planningSandboxNever;
+              message = "services.pi-durable.planningSandbox.sandboxProxy.port must differ from forgeBroker.port, modelProxy.port, githubProxy.*, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), page ports and planning.workspaceRelayPorts: the network reaches its sandbox proxy and the Forgejo proxy, and never the model proxy, capability proxies, GitHub proxy, pages or a port forwarder";
             }
           ];
 
@@ -1722,9 +2433,7 @@
             StandardErrorPath = "/tmp/pi-durable-planning-sandbox-proxy.error.log";
           };
 
-          # tinyproxy's firewall exception comes with the sandbox proxy's
-          # (`proxy.listenAddress`, which `forgeBroker` requires): per binary,
-          # so this second listener needs nothing more.
+          # tinyproxy's firewall exception is managed once via tinyproxyListens.
           system.activationScripts.extraActivation.text = lib.mkAfter ''
             # === pi-durable planning sandbox network isolation (pf) ===
             if ! ${lib.escapeShellArgs planningSandboxPfLoader}; then
@@ -1761,17 +2470,16 @@
               message = "services.pi-durable.sggServiceNetwork.ipv6Subnet must name SGG's service network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
             }
             {
-              assertion = !lib.elem cfg.sggServiceNetwork.listenAddress [ cfg.proxy.listenAddress cfg.planning.listenAddress cfg.planningSandbox.listenAddress cfg.sggSandboxNetwork.listenAddress ]
-                && !lib.any (client: lib.elem client (cfg.proxy.allowedClients ++ cfg.planning.allowedClients ++ cfg.planningSandbox.allowedClients ++ cfg.sggSandboxNetwork.allowedClients)) cfg.sggServiceNetwork.allowedClients
-                && !lib.elem cfg.sggServiceNetwork.ipv6Subnet [ cfg.proxy.ipv6Subnet cfg.planning.ipv6Subnet cfg.planningSandbox.ipv6Subnet cfg.sggSandboxNetwork.ipv6Subnet ];
-              message = "services.pi-durable.sggServiceNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, planningSandbox.*, sggSandboxNetwork.*): SGG's service network is its own";
+              assertion = !(networkCollidesWith cfg.sggServiceNetwork (otherVmNetworks "sggServiceNetwork"));
+              message = "services.pi-durable.sggServiceNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, planningSandbox.*, sggSandboxNetwork.*, secondBrainServiceNetwork.*, secondBrainSandboxNetwork.*): SGG's service network is its own";
             }
             {
               # The anchor passes exactly these; one listed twice, or a
-              # port forwarder on a host proxy's port, is a mistake.
+              # port forwarder on a host proxy's port (or Search/Reminders,
+              # disabled Mail/Calendar, or a page port), is a mistake.
               assertion = lib.allUnique sggServicePorts
-                && !lib.any (port: lib.elem port sggServicePorts) [ cfg.proxy.port cfg.githubProxy.port cfg.githubProxy.readListener.port cfg.replayProxy.port ];
-              message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once, and never a sandbox proxy's, the push route's (githubProxy.port), the read listener's or the replay proxy's port";
+                && !lib.any (port: lib.elem port sggServiceNever) sggServicePorts;
+              message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once (plus mailProxy.port and calendarProxy.port when enabled on it), and never a sandbox proxy's, the push route's (githubProxy.port), the read listener's, a replay proxy's, page ports, searchProxy.port, remindersProxy.port or disabled mailProxy.port/calendarProxy.port";
             }
           ];
 
@@ -1809,10 +2517,8 @@
               message = "services.pi-durable.sggSandboxNetwork.ipv6Subnet must name SGG's sandbox network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
             }
             {
-              assertion = !lib.elem cfg.sggSandboxNetwork.listenAddress [ cfg.proxy.listenAddress cfg.planning.listenAddress cfg.planningSandbox.listenAddress cfg.sggServiceNetwork.listenAddress ]
-                && !lib.any (client: lib.elem client (cfg.proxy.allowedClients ++ cfg.planning.allowedClients ++ cfg.planningSandbox.allowedClients ++ cfg.sggServiceNetwork.allowedClients)) cfg.sggSandboxNetwork.allowedClients
-                && !lib.elem cfg.sggSandboxNetwork.ipv6Subnet [ cfg.proxy.ipv6Subnet cfg.planning.ipv6Subnet cfg.planningSandbox.ipv6Subnet cfg.sggServiceNetwork.ipv6Subnet ];
-              message = "services.pi-durable.sggSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, planningSandbox.*, sggServiceNetwork.*): SGG's sandbox network is its own";
+              assertion = !(networkCollidesWith cfg.sggSandboxNetwork (otherVmNetworks "sggSandboxNetwork"));
+              message = "services.pi-durable.sggSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, planningSandbox.*, sggServiceNetwork.*, secondBrainServiceNetwork.*, secondBrainSandboxNetwork.*): SGG's sandbox network is its own";
             }
             {
               assertion = lib.all (domain: builtins.match "[a-z0-9.-]+" domain != null)
@@ -1835,9 +2541,10 @@
             }
             {
               # The anchor's passes, once each, and never a port this
-              # network must not reach (the read listener's included).
+              # network must not reach (the read listener's, capability host
+              # proxies' and page ports included).
               assertion = lib.allUnique sggSandboxPorts && !lib.any (port: lib.elem port sggSandboxNever) sggSandboxPorts;
-              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port, forgeBroker.port and githubProxy.port must differ from each other and from modelProxy.port, githubProxy.serviceListener.port, githubProxy.readListener.port and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies, the Forgejo proxy and the GitHub proxy's push listener, and nothing else";
+              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port, forgeBroker.port and githubProxy.port must differ from each other and from modelProxy.port, githubProxy.serviceListener.port, githubProxy.readListener.port, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), page ports and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies, the Forgejo proxy and the GitHub proxy's push listener, and nothing else";
             }
           ];
 
@@ -1859,9 +2566,7 @@
             StandardErrorPath = "/tmp/pi-durable-sgg-sandbox-replay-proxy.error.log";
           };
 
-          # tinyproxy's firewall exception comes with the sandbox proxy's
-          # (`proxy.listenAddress`, which `forgeBroker` requires): per binary,
-          # so these listeners need nothing more.
+          # tinyproxy's firewall exception is managed once via tinyproxyListens.
           system.activationScripts.extraActivation.text = lib.mkAfter ''
             # === pi-durable SGG sandbox network isolation (pf) ===
             if ! ${lib.escapeShellArgs sggSandboxPfLoader}; then
@@ -1872,6 +2577,171 @@
 
           launchd.daemons.pi-durable-sgg-sandbox-pf.serviceConfig =
             pfBootDaemon sggSandboxPfLoader "/var/log/pi-durable-sgg-sandbox-pf.log";
+        })
+
+        # SGG's service network capability proxy passes (Mail and Calendar
+        # only; SGG never receives Search or Reminders).
+        (lib.mkIf cfg.sggServiceNetwork.mailProxy {
+          assertions = [
+            {
+              assertion = cfg.mailProxy.enable && cfg.sggServiceNetwork.enable;
+              message = "services.pi-durable.sggServiceNetwork.mailProxy requires services.pi-durable.mailProxy.enable and sggServiceNetwork.enable: it passes SGG's service network to the Mail proxy in the SGG service pf anchor";
+            }
+          ];
+        })
+
+        (lib.mkIf cfg.sggServiceNetwork.calendarProxy {
+          assertions = [
+            {
+              assertion = cfg.calendarProxy.enable && cfg.sggServiceNetwork.enable;
+              message = "services.pi-durable.sggServiceNetwork.calendarProxy requires services.pi-durable.calendarProxy.enable and sggServiceNetwork.enable: it passes SGG's service network to the Calendar proxy in the SGG service pf anchor";
+            }
+          ];
+        })
+
+        # Second-brain's service network (durable-pi-workspace#480, #495): its
+        # pf anchor (`105`). Its anchor VM comes with the others, below. The
+        # model proxy, Forgejo proxy and enabled capability host proxies bind
+        # its gateway once their configs' `listen` name it; the SSH port
+        # forwarder is the VM supervisor's. Nothing here listens on it.
+        (lib.mkIf cfg.secondBrainServiceNetwork.enable {
+          assertions = [
+            {
+              assertion = cfg.enable && cfg.modelProxy.enable && cfg.forgeBroker.enable;
+              message = "services.pi-durable.secondBrainServiceNetwork requires services.pi-durable.enable, modelProxy and forgeBroker: its service VM reaches the model proxy and the Forgejo proxy on this network's gateway";
+            }
+            {
+              assertion = cfg.secondBrainServiceNetwork.listenAddress != null && isAddress cfg.secondBrainServiceNetwork.listenAddress;
+              message = "services.pi-durable.secondBrainServiceNetwork.listenAddress must be second-brain's service network's gateway as one canonical IPv4 address, not a wildcard, name or anything else";
+            }
+            {
+              assertion = cfg.secondBrainServiceNetwork.allowedClients != [ ] && lib.all isClient cfg.secondBrainServiceNetwork.allowedClients;
+              message = "services.pi-durable.secondBrainServiceNetwork.allowedClients must name second-brain's service network's subnet as canonical IPv4 addresses or CIDR ranges with a /1 to /32 prefix";
+            }
+            {
+              assertion = cfg.secondBrainServiceNetwork.ipv6Subnet != null && isIpv6Subnet cfg.secondBrainServiceNetwork.ipv6Subnet;
+              message = "services.pi-durable.secondBrainServiceNetwork.ipv6Subnet must name second-brain's service network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
+            }
+            {
+              assertion = !(networkCollidesWith cfg.secondBrainServiceNetwork (otherVmNetworks "secondBrainServiceNetwork"));
+              message = "services.pi-durable.secondBrainServiceNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, planningSandbox.*, sggServiceNetwork.*, sggSandboxNetwork.*, secondBrainSandboxNetwork.*): second-brain's service network is its own";
+            }
+            {
+              assertion = lib.allUnique secondBrainServicePorts
+                && !lib.any (port: lib.elem port secondBrainServiceNever) secondBrainServicePorts;
+              message = "services.pi-durable.secondBrainServiceNetwork passes modelProxy.port, forgeBroker.port, portForwarderPorts and enabled capability proxy ports, each once, and never a sandbox proxy's, replay proxy's, GitHub proxy's, page's or disabled capability proxy's port";
+            }
+          ];
+
+          system.activationScripts.extraActivation.text = lib.mkAfter ''
+            # === pi-durable second-brain service network isolation (pf) ===
+            if ! ${lib.escapeShellArgs secondBrainServicePfLoader}; then
+              echo "Failed to load the Pi Durable second-brain service network's pf anchor ${secondBrainServicePfAnchor}" >&2
+              exit 1
+            fi
+          '';
+
+          launchd.daemons.pi-durable-second-brain-service-pf.serviceConfig =
+            pfBootDaemon secondBrainServicePfLoader "/var/log/pi-durable-second-brain-service-pf.log";
+        })
+
+        (lib.mkIf cfg.secondBrainServiceNetwork.searchProxy {
+          assertions = [
+            {
+              assertion = cfg.searchProxy.enable && cfg.secondBrainServiceNetwork.enable;
+              message = "services.pi-durable.secondBrainServiceNetwork.searchProxy requires services.pi-durable.searchProxy.enable and secondBrainServiceNetwork.enable: it passes second-brain's service network to the Search proxy in the second-brain service pf anchor";
+            }
+          ];
+        })
+
+        (lib.mkIf cfg.secondBrainServiceNetwork.mailProxy {
+          assertions = [
+            {
+              assertion = cfg.mailProxy.enable && cfg.secondBrainServiceNetwork.enable;
+              message = "services.pi-durable.secondBrainServiceNetwork.mailProxy requires services.pi-durable.mailProxy.enable and secondBrainServiceNetwork.enable: it passes second-brain's service network to the Mail proxy in the second-brain service pf anchor";
+            }
+          ];
+        })
+
+        (lib.mkIf cfg.secondBrainServiceNetwork.remindersProxy {
+          assertions = [
+            {
+              assertion = cfg.remindersProxy.enable && cfg.secondBrainServiceNetwork.enable;
+              message = "services.pi-durable.secondBrainServiceNetwork.remindersProxy requires services.pi-durable.remindersProxy.enable and secondBrainServiceNetwork.enable: it passes second-brain's service network to the Reminders proxy in the second-brain service pf anchor";
+            }
+          ];
+        })
+
+        (lib.mkIf cfg.secondBrainServiceNetwork.calendarProxy {
+          assertions = [
+            {
+              assertion = cfg.calendarProxy.enable && cfg.secondBrainServiceNetwork.enable;
+              message = "services.pi-durable.secondBrainServiceNetwork.calendarProxy requires services.pi-durable.calendarProxy.enable and secondBrainServiceNetwork.enable: it passes second-brain's service network to the Calendar proxy in the second-brain service pf anchor";
+            }
+          ];
+        })
+
+        # Second-brain's sandbox network (durable-pi-workspace#480): its
+        # sandbox proxy (package registries only) and its pf anchor (`106`).
+        # Its anchor VM comes with the others, below.
+        (lib.mkIf cfg.secondBrainSandboxNetwork.enable {
+          assertions = [
+            {
+              assertion = cfg.enable && cfg.secondBrainServiceNetwork.enable && cfg.forgeBroker.enable;
+              message = "services.pi-durable.secondBrainSandboxNetwork requires services.pi-durable.enable, secondBrainServiceNetwork and forgeBroker: its sandbox VM is second-brain's, and it pushes through the Forgejo proxy on this network's gateway";
+            }
+            {
+              assertion = cfg.secondBrainSandboxNetwork.listenAddress != null && isAddress cfg.secondBrainSandboxNetwork.listenAddress;
+              message = "services.pi-durable.secondBrainSandboxNetwork.listenAddress must be second-brain's sandbox network's gateway as one canonical IPv4 address, not a wildcard, name or anything else";
+            }
+            {
+              assertion = cfg.secondBrainSandboxNetwork.allowedClients != [ ] && lib.all isClient cfg.secondBrainSandboxNetwork.allowedClients;
+              message = "services.pi-durable.secondBrainSandboxNetwork.allowedClients must name second-brain's sandbox network's subnet as canonical IPv4 addresses or CIDR ranges with a /1 to /32 prefix";
+            }
+            {
+              assertion = cfg.secondBrainSandboxNetwork.ipv6Subnet != null && isIpv6Subnet cfg.secondBrainSandboxNetwork.ipv6Subnet;
+              message = "services.pi-durable.secondBrainSandboxNetwork.ipv6Subnet must name second-brain's sandbox network's IPv6 prefix (`container network inspect`: ipv6Subnet) in lowercase hex with a /1 to /128 prefix, so pf can confine the network";
+            }
+            {
+              assertion = !(networkCollidesWith cfg.secondBrainSandboxNetwork (otherVmNetworks "secondBrainSandboxNetwork"));
+              message = "services.pi-durable.secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's (proxy.*, planning.*, planningSandbox.*, sggServiceNetwork.*, sggSandboxNetwork.*, secondBrainServiceNetwork.*): second-brain's sandbox network is its own";
+            }
+            {
+              assertion = lib.all (domain: builtins.match "[a-z0-9.-]+" domain != null) cfg.secondBrainSandboxNetwork.sandboxProxy.allowedDomains;
+              message = "services.pi-durable.secondBrainSandboxNetwork.sandboxProxy.allowedDomains takes exact lowercase hostnames, no wildcards";
+            }
+            {
+              assertion = !lib.any isGithubHost cfg.secondBrainSandboxNetwork.sandboxProxy.allowedDomains;
+              message = "services.pi-durable.secondBrainSandboxNetwork.sandboxProxy.allowedDomains must hold no GitHub host (github.com, *.github.com, *githubusercontent.com): second-brain's sandbox VM pushes through the Forgejo proxy and reaches GitHub not at all";
+            }
+            {
+              assertion = lib.allUnique secondBrainSandboxPorts
+                && !lib.any (port: lib.elem port secondBrainSandboxNever) secondBrainSandboxPorts;
+              message = "services.pi-durable.secondBrainSandboxNetwork.sandboxProxy.port and forgeBroker.port must differ from each other and from modelProxy.port, githubProxy.*, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), page ports and secondBrainServiceNetwork.portForwarderPorts: the network reaches its sandbox proxy and the Forgejo proxy, and nothing else";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-second-brain-sandbox-proxy.serviceConfig = {
+            ProgramArguments = [ tinyproxy "-d" "-c" "${secondBrainSandboxProxyConfig}" ];
+            RunAtLoad = true;
+            # As the other sandbox proxies: until a VM brings the gateway up
+            # the bind fails, tinyproxy exits and launchd retries.
+            KeepAlive = true;
+            StandardOutPath = "/tmp/pi-durable-second-brain-sandbox-proxy.log";
+            StandardErrorPath = "/tmp/pi-durable-second-brain-sandbox-proxy.error.log";
+          };
+
+          # tinyproxy's firewall exception is managed once via tinyproxyListens.
+          system.activationScripts.extraActivation.text = lib.mkAfter ''
+            # === pi-durable second-brain sandbox network isolation (pf) ===
+            if ! ${lib.escapeShellArgs secondBrainSandboxPfLoader}; then
+              echo "Failed to load the Pi Durable second-brain sandbox network's pf anchor ${secondBrainSandboxPfAnchor}" >&2
+              exit 1
+            fi
+          '';
+
+          launchd.daemons.pi-durable-second-brain-sandbox-pf.serviceConfig =
+            pfBootDaemon secondBrainSandboxPfLoader "/var/log/pi-durable-second-brain-sandbox-pf.log";
         })
 
         # The planning service network's pass to the model proxy: only with
@@ -1997,11 +2867,11 @@
               }
               {
                 assertion = lib.all isNetworkName netAnchorNetworks;
-                message = "services.pi-durable.proxy.network, planning.network, planningSandbox.network, sggServiceNetwork.network and sggSandboxNetwork.network must be container network names: lowercase letters, digits and inner hyphens";
+                message = "services.pi-durable.proxy.network, planning.network, planningSandbox.network, sggServiceNetwork.network, sggSandboxNetwork.network, secondBrainServiceNetwork.network and secondBrainSandboxNetwork.network must be container network names: lowercase letters, digits and inner hyphens";
               }
               {
                 assertion = lib.length (lib.unique netAnchorNetworks) == lib.length netAnchorNetworks;
-                message = "services.pi-durable.planning.network, planningSandbox.network, sggServiceNetwork.network and sggSandboxNetwork.network must differ from proxy.network and each other: each network has its own gateway and its own anchor";
+                message = "services.pi-durable.planning.network, planningSandbox.network, sggServiceNetwork.network, sggSandboxNetwork.network, secondBrainServiceNetwork.network and secondBrainSandboxNetwork.network must differ from proxy.network and each other: each network has its own gateway and its own anchor";
               }
               {
                 assertion = cfg.netAnchor.image != null && isImageRef cfg.netAnchor.image;
