@@ -411,7 +411,11 @@ class StudioWiringTest(unittest.TestCase):
             "{ lib, ... }: { services.pi-durable = {"
             " forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false;"
             " planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false;"
-            " sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false;"
+            " sggServiceNetwork.enable = lib.mkForce false; sggServiceNetwork.mailProxy = lib.mkForce false;"
+            " sggServiceNetwork.calendarProxy = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false;"
+            " secondBrainServiceNetwork.enable = lib.mkForce false; secondBrainServiceNetwork.searchProxy = lib.mkForce false;"
+            " secondBrainServiceNetwork.mailProxy = lib.mkForce false; secondBrainServiceNetwork.remindersProxy = lib.mkForce false;"
+            " secondBrainServiceNetwork.calendarProxy = lib.mkForce false; secondBrainSandboxNetwork.enable = lib.mkForce false;"
             " }; }"))
         self.assertEqual(disabled["failed"], [])
         self.assertNotIn("Planning", disabled["probes"])

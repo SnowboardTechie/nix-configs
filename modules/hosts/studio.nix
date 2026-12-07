@@ -333,6 +333,17 @@
       # ~/.config/pi-durable/forge-broker.json (its `listen.hosts` both
       # gateways). It exits 1 until the file exists; launchd retries.
       forgeBroker.enable = true;
+      # Capability host proxies (durable-pi-workspace#495, #496, #555): Search
+      # (8901) and Mail (8902) on Nix's Node (sharing its one firewall
+      # exception), and Reminders (8903) and Calendar (8904) as signed Swift
+      # binaries started directly by launchd (~/.local/bin/reminders-proxy and
+      # ~/.local/bin/calendar-proxy) so macOS TCC binds each EventKit grant to
+      # its binary path. Each exits cleanly until its JSON config exists in
+      # ~/.config/pi-durable/; launchd retries.
+      searchProxy.enable = true;
+      mailProxy.enable = true;
+      remindersProxy.enable = true;
+      calendarProxy.enable = true;
       # Planning on VMs (durable-pi-workspace#48, #535): `container network
       # create --internal --subnet 192.168.129.0/24 pi-durable-planning`, its
       # gateway and subnets. The VM supervisor runs planning's VMs; its port
@@ -390,6 +401,10 @@
         allowedClients = [ "192.168.131.0/24" ];
         ipv6Subnet = "fdea:1c81:a6f0:ec26::/64";
         portForwarderPorts = [ 8896 8897 8898 ];
+        # SGG bot capability passes (durable-pi-workspace#495 decision 13, #555):
+        # Mail (8902) and Calendar (8904) on 192.168.131.1 (never Search or Reminders).
+        mailProxy = true;
+        calendarProxy = true;
       };
       # SGG's sandbox network (durable-pi-workspace#555): `container network
       # create --internal --subnet 192.168.132.0/24 pi-durable-sgg-sandbox`
@@ -406,6 +421,40 @@
         listenAddress = "192.168.132.1";
         allowedClients = [ "192.168.132.0/24" ];
         ipv6Subnet = "fd37:8205:5db:3582::/64";
+      };
+      # Second-brain's service network (durable-pi-workspace#480, #495, #496):
+      # `container network create --internal --subnet 192.168.133.0/24
+      # pi-durable-second-brain-service` (made 2026-12-06), for
+      # `pi-second-brain-vm`. Its anchor VM comes sixth. pf passes it to the
+      # model proxy (8892), the Forgejo proxy (8894), the SSH port forwarder
+      # for `pi-second-brain-work` (8896), and the four capability host proxies
+      # (Search 8901, Mail 8902, Reminders 8903, Calendar 8904), and nothing
+      # else (never a sandbox proxy, replay proxy or GitHub proxy).
+      secondBrainServiceNetwork = {
+        enable = true;
+        network = "pi-durable-second-brain-service";
+        listenAddress = "192.168.133.1";
+        allowedClients = [ "192.168.133.0/24" ];
+        ipv6Subnet = "fd4a:c330:c4cd:c1c::/64";
+        portForwarderPorts = [ 8896 ];
+        searchProxy = true;
+        mailProxy = true;
+        remindersProxy = true;
+        calendarProxy = true;
+      };
+      # Second-brain's sandbox network (durable-pi-workspace#480): `container
+      # network create --internal --subnet 192.168.134.0/24
+      # pi-durable-second-brain-sandbox` (made 2026-12-06), for
+      # `pi-second-brain-work`. Its anchor VM comes seventh. pf passes it only
+      # to its sandbox proxy (8888, package registries only) and the Forgejo
+      # proxy (8894), never the model proxy, capability proxies, GitHub proxy
+      # or port forwarder.
+      secondBrainSandboxNetwork = {
+        enable = true;
+        network = "pi-durable-second-brain-sandbox";
+        listenAddress = "192.168.134.1";
+        allowedClients = [ "192.168.134.0/24" ];
+        ipv6Subnet = "fd3d:2650:bbac:dd36::/64";
       };
       # The workspace supervisor (durable-pi-workspace#443; the proxies
       # runbook §11): starts the sampler's VM from its definition and relays

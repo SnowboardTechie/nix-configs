@@ -90,18 +90,27 @@ PLANNING_SANDBOX_PF_RULES = (
     "block return in quick on ! lo0 inet6 from fd17:b92:207f:9aa0::/64 to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
 )
-# SGG's service network's anchor (durable-pi-workspace#555): its service VM
-# reaches the model proxy (8892), the GitHub proxy's service listener (8899),
-# the Forgejo proxy (8894) and the SSH port forwarders for SGG's sandbox VMs
-# (8896, 8897, 8898) on its own gateway, and nothing else.
+# SGG's service network's anchor (durable-pi-workspace#555, #495): its service
+# VM reaches the model proxy (8892), the GitHub proxy's service listener (8899),
+# the Forgejo proxy (8894), the SSH port forwarders for SGG's sandbox VMs
+# (8896, 8897, 8898), and the Mail (8902) and Calendar (8904) capability host
+# proxies on its own gateway, and nothing else (never Search 8901 or Reminders
+# 8903).
 SGG_SERVICE_PF_ANCHOR = "com.apple/103.pi-durable-sgg-service"
+SGG_SERVICE_MAIL_PF_RULE = "pass in quick inet proto tcp from { 192.168.131.0/24 } to 192.168.131.1 port 8902 flags S/SA keep state\n"
+SGG_SERVICE_CALENDAR_PF_RULE = "pass in quick inet proto tcp from { 192.168.131.0/24 } to 192.168.131.1 port 8904 flags S/SA keep state\n"
 SGG_SERVICE_PF_RULES = (
     "# Pi Durable SGG service network isolation: nix-configs modules/services/pi-durable.nix\n"
     + "".join(f"pass in quick inet proto tcp from {{ 192.168.131.0/24 }} to 192.168.131.1 port {p} flags S/SA keep state\n"
-              for p in (8892, 8899, 8894, 8896, 8897, 8898)) +
+              for p in (8892, 8899, 8894, 8896, 8897, 8898, 8902, 8904)) +
     "block return in quick on ! lo0 inet from { 192.168.131.0/24 } to any\n"
     "block return in quick on ! lo0 inet6 from fdea:1c81:a6f0:ec26::/64 to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
+)
+SGG_SERVICE_BASE_PF_RULES = (
+    SGG_SERVICE_PF_RULES
+    .replace(SGG_SERVICE_MAIL_PF_RULE, "")
+    .replace(SGG_SERVICE_CALENDAR_PF_RULE, "")
 )
 # SGG's sandbox network's anchor: its sandbox VMs reach their sandbox proxy
 # (8888), the replay proxy (8889), the Forgejo proxy (8894) and the GitHub
@@ -115,6 +124,43 @@ SGG_SANDBOX_PF_RULES = (
               for p in (8888, 8889, 8894, 8893)) +
     "block return in quick on ! lo0 inet from { 192.168.132.0/24 } to any\n"
     "block return in quick on ! lo0 inet6 from fd37:8205:5db:3582::/64 to any\n"
+    f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
+)
+# Second-brain's service network's anchor (durable-pi-workspace#480, #495, #496):
+# its service VM (`pi-second-brain-vm`) reaches the model proxy (8892), the
+# Forgejo proxy (8894), the SSH port forwarder for `pi-second-brain-work`
+# (8896), and all four capability host proxies (Search 8901, Mail 8902,
+# Reminders 8903, Calendar 8904) on its own gateway, and nothing else.
+SECOND_BRAIN_SERVICE_PF_ANCHOR = "com.apple/105.pi-durable-second-brain-service"
+SECOND_BRAIN_SERVICE_IPV6 = "fd4a:c330:c4cd:c1c::/64"
+SECOND_BRAIN_SERVICE_BASE_PF_RULES = (
+    "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
+    + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
+              for p in (8892, 8894, 8896)) +
+    "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
+    f"block return in quick on ! lo0 inet6 from {SECOND_BRAIN_SERVICE_IPV6} to any\n"
+    f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
+)
+SECOND_BRAIN_SERVICE_PF_RULES = (
+    "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
+    + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
+              for p in (8892, 8894, 8896, 8901, 8902, 8903, 8904)) +
+    "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
+    f"block return in quick on ! lo0 inet6 from {SECOND_BRAIN_SERVICE_IPV6} to any\n"
+    f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
+)
+# Second-brain's sandbox network's anchor (durable-pi-workspace#480): its
+# sandbox VM (`pi-second-brain-work`) reaches only its own sandbox proxy
+# (8888, package registries only) and the Forgejo proxy (8894), never the model
+# proxy, capability proxies, GitHub proxy or port forwarder.
+SECOND_BRAIN_SANDBOX_PF_ANCHOR = "com.apple/106.pi-durable-second-brain-sandbox"
+SECOND_BRAIN_SANDBOX_IPV6 = "fd3d:2650:bbac:dd36::/64"
+SECOND_BRAIN_SANDBOX_PF_RULES = (
+    "# Pi Durable second-brain sandbox network isolation: nix-configs modules/services/pi-durable.nix\n"
+    + "".join(f"pass in quick inet proto tcp from {{ 192.168.134.0/24 }} to 192.168.134.1 port {p} flags S/SA keep state\n"
+              for p in (8888, 8894)) +
+    "block return in quick on ! lo0 inet from { 192.168.134.0/24 } to any\n"
+    f"block return in quick on ! lo0 inet6 from {SECOND_BRAIN_SANDBOX_IPV6} to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
 )
 
@@ -161,12 +207,14 @@ SUMMARY = f"""{{
 }}"""
 # Studio's pi-durable agents, every one. Planning's VMs and its page's port forwarder are the VM supervisor's.
 STUDIO_AGENTS = sorted([
-    "pi-durable-forge-broker", "pi-durable-github-proxy", "pi-durable-model-proxy",
-    "pi-durable-net-anchor-pi-durable-planning", "pi-durable-net-anchor-pi-durable-planning-sandbox",
-    "pi-durable-net-anchor-pi-durable-sgg", "pi-durable-net-anchor-pi-durable-sgg-sandbox",
-    "pi-durable-net-anchor-pi-durable-sgg-service", "pi-durable-planning-sandbox-proxy", "pi-durable-proxy",
-    "pi-durable-replay-proxy", "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy",
-    "pi-durable-supervisor",
+    "pi-durable-calendar-proxy", "pi-durable-forge-broker", "pi-durable-github-proxy", "pi-durable-mail-proxy",
+    "pi-durable-model-proxy", "pi-durable-net-anchor-pi-durable-planning",
+    "pi-durable-net-anchor-pi-durable-planning-sandbox", "pi-durable-net-anchor-pi-durable-second-brain-sandbox",
+    "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
+    "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
+    "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
+    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-sandbox-proxy",
+    "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
 ])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
 PF_RULES = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-sgg.pf") {PF_DAEMON}.ProgramArguments))'
@@ -174,16 +222,44 @@ PLANNING_PF_DAEMON = "config.launchd.daemons.pi-durable-planning-pf.serviceConfi
 PLANNING_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-planning.pf") {PLANNING_PF_DAEMON}.ProgramArguments))'
 PLANNING_SANDBOX_PF_DAEMON = "config.launchd.daemons.pi-durable-planning-sandbox-pf.serviceConfig"
 PLANNING_SANDBOX_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-planning-sandbox.pf") {PLANNING_SANDBOX_PF_DAEMON}.ProgramArguments))'
+SECOND_BRAIN_SERVICE_PF_DAEMON = "config.launchd.daemons.pi-durable-second-brain-service-pf.serviceConfig"
+SECOND_BRAIN_SERVICE_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-second-brain-service.pf") {SECOND_BRAIN_SERVICE_PF_DAEMON}.ProgramArguments))'
+SECOND_BRAIN_SANDBOX_PF_DAEMON = "config.launchd.daemons.pi-durable-second-brain-sandbox-pf.serviceConfig"
+SECOND_BRAIN_SANDBOX_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-second-brain-sandbox.pf") {SECOND_BRAIN_SANDBOX_PF_DAEMON}.ProgramArguments))'
+# Capability host proxies (durable-pi-workspace#495, #496, #555) off.
+NO_CAPABILITY_PROXIES = (
+    "searchProxy.enable = lib.mkForce false; mailProxy.enable = lib.mkForce false; "
+    "remindersProxy.enable = lib.mkForce false; calendarProxy.enable = lib.mkForce false;"
+)
+NO_SGG_CAPABILITIES = (
+    "sggServiceNetwork.mailProxy = lib.mkForce false; sggServiceNetwork.calendarProxy = lib.mkForce false;"
+)
+NO_SECOND_BRAIN_CAPABILITIES = (
+    "secondBrainServiceNetwork.searchProxy = lib.mkForce false; secondBrainServiceNetwork.mailProxy = lib.mkForce false; "
+    "secondBrainServiceNetwork.remindersProxy = lib.mkForce false; secondBrainServiceNetwork.calendarProxy = lib.mkForce false;"
+)
 # Planning on VMs off: the forge broker and the planning service.
-# SGG's service and sandbox networks (durable-pi-workspace#555) off too: they
-# are the newest, and the scenarios that turn the forge broker off predate them.
-NO_SGG_NETWORKS = "sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false;"
-NO_PLANNING = f"forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false; {NO_SGG_NETWORKS}"
+# SGG's and second-brain's service and sandbox networks (durable-pi-workspace#555, #480)
+# off too: they require forgeBroker/modelProxy, and the scenarios that turn the forge
+# broker off predate them.
+NO_SGG_NETWORKS = (
+    f"sggServiceNetwork.enable = lib.mkForce false; {NO_SGG_CAPABILITIES} "
+    "sggSandboxNetwork.enable = lib.mkForce false;"
+)
+NO_SECOND_BRAIN_NETWORKS = (
+    f"secondBrainServiceNetwork.enable = lib.mkForce false; {NO_SECOND_BRAIN_CAPABILITIES} "
+    "secondBrainSandboxNetwork.enable = lib.mkForce false;"
+)
+NO_PLANNING = (
+    "forgeBroker.enable = lib.mkForce false; planning.enable = lib.mkForce false; "
+    f"planning.modelProxy = lib.mkForce false; planningSandbox.enable = lib.mkForce false; "
+    f"{NO_SGG_NETWORKS} {NO_SECOND_BRAIN_NETWORKS}"
+)
 # Studio sets the commissioning inputs, so a scenario forces the ones it is about.
 ENABLED = (
     f"{{ enable = lib.mkForce true; {HOST_AGENT} proxy = {{ network = lib.mkForce null; listenAddress = lib.mkForce null; allowedClients = lib.mkForce [ ]; }}; "
     "page.tailscaleHttpsPort = lib.mkForce null; sampler.enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; "
-    f"githubProxy.enable = lib.mkForce false; replayProxy.enable = lib.mkForce false; {NO_PLANNING} supervisor.enable = lib.mkForce false; }}"
+    f"githubProxy.enable = lib.mkForce false; replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; }}"
 )
 PROXY = (
     '{ enable = lib.mkForce true; proxy = { listenAddress = lib.mkForce "192.168.128.1"; '
@@ -210,15 +286,33 @@ class StudioAsCommissioned(unittest.TestCase):
         # agent of this module starts a planning VM or binds 127.0.0.1:8792 (durable-pi-workspace#535).
         self.assertEqual(STUDIO_AGENTS, sorted(a for a in s["agents"] if a.startswith("pi-durable")))
         # The only root jobs: the boot-time pf loaders, one per anchor.
-        self.assertEqual(["pi-durable-pf", "pi-durable-planning-pf", "pi-durable-planning-sandbox-pf", "pi-durable-sgg-sandbox-pf",
-                          "pi-durable-sgg-service-pf"],
-                         [name for name in s["system"] if "pi-durable" in name])
-        for agent in ("pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy"):
+        self.assertEqual(
+            [
+                "pi-durable-pf",
+                "pi-durable-planning-pf",
+                "pi-durable-planning-sandbox-pf",
+                "pi-durable-second-brain-sandbox-pf",
+                "pi-durable-second-brain-service-pf",
+                "pi-durable-sgg-sandbox-pf",
+                "pi-durable-sgg-service-pf",
+            ],
+            [name for name in s["system"] if "pi-durable" in name],
+        )
+        for agent in (
+            "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy",
+            "pi-durable-search-proxy", "pi-durable-mail-proxy",
+            "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
+            "pi-durable-second-brain-sandbox-proxy",
+        ):
             self.assertIn(agent, s["agents"])
         self.assertIn(f"/sbin/pfctl {SGG_SERVICE_PF_ANCHOR} ", s["activation"])
         self.assertIn(f"/sbin/pfctl {SGG_SANDBOX_PF_ANCHOR} ", s["activation"])
+        self.assertIn(f"/sbin/pfctl {SECOND_BRAIN_SERVICE_PF_ANCHOR} ", s["activation"])
+        self.assertIn(f"/sbin/pfctl {SECOND_BRAIN_SANDBOX_PF_ANCHOR} ", s["activation"])
         self.assertIn(f"/sbin/pfctl {PLANNING_PF_ANCHOR} ", s["activation"])
         self.assertIn(f"/sbin/pfctl {PLANNING_SANDBOX_PF_ANCHOR} ", s["activation"])
+        self.assertIn(REMINDERS_FIREWALL, s["activation"])
+        self.assertIn(CALENDAR_FIREWALL, s["activation"])
         self.assertIn("8792 http://127.0.0.1:8792", s["activation"])
         self.assertIn(f"/sbin/pfctl {PF_ANCHOR} ", s["activation"])
         # Apple container is installed by hand from its signed installer; nothing here installs it or tinyproxy.
@@ -236,9 +330,11 @@ class StudioAsCommissioned(unittest.TestCase):
         self.assertEqual(STUDIO_PF_RULES, studio("{ }", f"builtins.readFile {PF_RULES}"))
         self.assertEqual(PLANNING_PF_RULES, studio("{ }", f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
         self.assertEqual(PLANNING_SANDBOX_PF_RULES, studio("{ }", f"builtins.readFile {PLANNING_SANDBOX_PF_RULES_FILE}"))
-        # SGG's networks' listeners never reach the old sandbox network (durable-pi-workspace#555).
-        self.assertNotIn("8899", STUDIO_PF_RULES)
-        self.assertNotIn("8900", STUDIO_PF_RULES)
+        self.assertEqual(SECOND_BRAIN_SERVICE_PF_RULES, studio("{ }", f"builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE}"))
+        self.assertEqual(SECOND_BRAIN_SANDBOX_PF_RULES, studio("{ }", f"builtins.readFile {SECOND_BRAIN_SANDBOX_PF_RULES_FILE}"))
+        # SGG's networks' listeners and the capability host proxies never reach the old sandbox network.
+        for port in ("8899", "8900", "8901", "8902", "8903", "8904"):
+            self.assertNotIn(port, STUDIO_PF_RULES)
 
 
 class EnabledWithoutCommissioningInputs(unittest.TestCase):
@@ -275,8 +371,16 @@ class EnabledWithoutCommissioningInputs(unittest.TestCase):
         self.assertNotIn("pi-durable-model-proxy", s["agents"])
         self.assertNotIn("pi-durable-github-proxy", s["agents"])
         self.assertNotIn("pi-durable-replay-proxy", s["agents"])
+        for agent in (
+            "pi-durable-search-proxy", "pi-durable-mail-proxy",
+            "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
+            "pi-durable-second-brain-sandbox-proxy",
+        ):
+            self.assertNotIn(agent, s["agents"])
         self.assertEqual([], [name for name in s["agents"] if "net-anchor" in name])
         self.assertNotIn(NODE_FIREWALL, s["activation"])
+        self.assertNotIn(REMINDERS_FIREWALL, s["activation"])
+        self.assertNotIn(CALENDAR_FIREWALL, s["activation"])
         self.assertEqual([], [name for name in s["system"] if "pi-durable" in name])
         self.assertNotIn("tinyproxy", s["activation"])
         self.assertNotIn("pfctl", s["activation"])
@@ -435,7 +539,7 @@ class ModelProxy(unittest.TestCase):
         self.assertNotRegex(activation, r"socketfilterfw --add /opt/homebrew/\S*node")
 
     def test_disabled_declares_no_agent_or_pf_port(self):
-        s = studio("{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false; }", SUMMARY)
+        s = studio(f"{{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; {NO_SGG_NETWORKS} {NO_SECOND_BRAIN_NETWORKS} }}", SUMMARY)
         self.assertEqual([], s["failed"])
         self.assertNotIn("pi-durable-model-proxy", s["agents"])
         # The Node exception stays for the write proxy (GithubProxy covers it).
@@ -518,12 +622,12 @@ class GithubProxy(unittest.TestCase):
                 self.assertEqual(1, activation.count(f"socketfilterfw --add {node} "))
                 self.assertEqual(1, activation.count(f"socketfilterfw --unblock {node} "))
                 self.assertNotRegex(activation, r"socketfilterfw --add /opt/homebrew/\S*node")
-        activation, node = self.node_firewall(f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} }}")
+        activation, node = self.node_firewall(f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} }}")
         self.assertNotIn(NODE_FIREWALL, activation)
         self.assertNotIn(node, activation)
 
     def test_disabled_leaves_todays_anchor_byte_identical(self):
-        s = studio("{ githubProxy.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false; }", SUMMARY)
+        s = studio(f"{{ githubProxy.enable = lib.mkForce false; {NO_SGG_NETWORKS} }}", SUMMARY)
         self.assertEqual([], s["failed"])
         self.assertNotIn("pi-durable-github-proxy", s["agents"])
         rules = studio(f"{{ {HOST_AGENT} githubProxy.enable = lib.mkForce false; }}", f"builtins.readFile {PF_RULES}")
@@ -540,7 +644,7 @@ class GithubProxy(unittest.TestCase):
     def test_refuses_without_the_sandbox_proxy_or_on_a_clashing_port(self):
         accepted, model_off_same_port, no_listen, disabled, tiny, model, page, sampler = failures(
             "{ }",
-            "{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; githubProxy.port = lib.mkForce 8892; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false; }",
+            f"{{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; githubProxy.port = lib.mkForce 8892; {NO_SGG_NETWORKS} {NO_SECOND_BRAIN_NETWORKS} }}",
             "{ proxy.listenAddress = lib.mkForce null; modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; }",
             "{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; }",
             "{ githubProxy.port = lib.mkForce 8888; }",
@@ -663,7 +767,7 @@ class ReplayProxy(unittest.TestCase):
 
 SAMPLER_ONLY = (
     "{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
-    f"replayProxy.enable = lib.mkForce false; {NO_PLANNING} supervisor.enable = lib.mkForce false; "
+    f"replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; "
     "sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
 )
 
@@ -725,7 +829,7 @@ class Sampler(unittest.TestCase):
         self.assertTrue(any("sampler.port" in m for m in same_port), same_port)
         self.assertTrue(any("sampler.tailscaleHttpsPort" in m for m in same_route), same_route)
         # Without the SGG agent, its ports are not the sampler's concern.
-        self.assertEqual([], failures(f"{{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; replayProxy.enable = lib.mkForce false; {NO_PLANNING} sampler.port = lib.mkForce 8790; }}")[0])
+        self.assertEqual([], failures(f"{{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} sampler.port = lib.mkForce 8790; }}")[0])
         failed = json.loads(nix("eval", "--json", "--impure", "--expr", f"""
           let
             studio = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio;
@@ -822,7 +926,7 @@ class ForgeBroker(unittest.TestCase):
                     8790: "pages' ports", 8791: "pages' ports", 8792: "pages' ports"}
         accepted, model_off_same_port, no_listen, disabled, *ports = failures(
             "{ }",
-            "{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; forgeBroker.port = lib.mkForce 8892; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false; }",
+            f"{{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; forgeBroker.port = lib.mkForce 8892; {NO_SGG_NETWORKS} {NO_SECOND_BRAIN_NETWORKS} }}",
             "{ proxy.listenAddress = lib.mkForce null; }",
             "{ enable = lib.mkForce false; }",
             *[f"{{ forgeBroker.port = lib.mkForce {port}; }}" for port in clashing],
@@ -1144,8 +1248,17 @@ class PlanningSandbox(unittest.TestCase):
         self.assertEqual([], off["failed"])
         self.assertEqual(sorted(set(on["agents"]) - {"pi-durable-planning-sandbox-proxy", NET_ANCHORS["pi-durable-planning-sandbox"]}),
                          sorted(off["agents"]))
-        self.assertEqual(["pi-durable-pf", "pi-durable-planning-pf", "pi-durable-sgg-sandbox-pf", "pi-durable-sgg-service-pf"],
-                         [n for n in off["system"] if "pi-durable" in n])
+        self.assertEqual(
+            [
+                "pi-durable-pf",
+                "pi-durable-planning-pf",
+                "pi-durable-second-brain-sandbox-pf",
+                "pi-durable-second-brain-service-pf",
+                "pi-durable-sgg-sandbox-pf",
+                "pi-durable-sgg-service-pf",
+            ],
+            [n for n in off["system"] if "pi-durable" in n],
+        )
         self.assertNotIn(PLANNING_SANDBOX_PF_ANCHOR, off["activation"])
         self.assertNotIn("192.168.130", off["activation"])
         self.assertEqual(STUDIO_PF_RULES, studio(PLANNING_SANDBOX_OFF, f"builtins.readFile {PF_RULES}"))
@@ -1228,7 +1341,7 @@ SGG_SANDBOX_PF_DAEMON = "config.launchd.daemons.pi-durable-sgg-sandbox-pf.servic
 SGG_SANDBOX_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-sgg-sandbox.pf") {SGG_SANDBOX_PF_DAEMON}.ProgramArguments))'
 SGG_SANDBOX_PROXY = f"{AGENTS}.pi-durable-sgg-sandbox-proxy.serviceConfig"
 SGG_SANDBOX_REPLAY_PROXY = f"{AGENTS}.pi-durable-sgg-sandbox-replay-proxy.serviceConfig"
-SGG_SERVICE_OFF = "{ sggServiceNetwork.enable = lib.mkForce false; }"
+SGG_SERVICE_OFF = f"{{ sggServiceNetwork.enable = lib.mkForce false; {NO_SGG_CAPABILITIES} }}"
 SGG_SANDBOX_OFF = "{ sggSandboxNetwork.enable = lib.mkForce false; }"
 # The application contract's allowlist for SGG's task VMs (`proxy.allowedDomains`' default).
 SGG_TASK_HOSTS = [
@@ -1237,9 +1350,14 @@ SGG_TASK_HOSTS = [
     "results-receiver.actions.githubusercontent.com", "release-assets.githubusercontent.com",
 ]
 READ_HOSTNAME = "github-read.sgg.internal"
-# Every pf anchor the module loads, with its rules file expression.
-ALL_PF_RULES = {PF_ANCHOR: PF_RULES, PLANNING_PF_ANCHOR: PLANNING_PF_RULES_FILE,
-                PLANNING_SANDBOX_PF_ANCHOR: PLANNING_SANDBOX_PF_RULES_FILE}
+# Every other pf anchor the module loads, with its rules file expression.
+ALL_PF_RULES = {
+    PF_ANCHOR: PF_RULES,
+    PLANNING_PF_ANCHOR: PLANNING_PF_RULES_FILE,
+    PLANNING_SANDBOX_PF_ANCHOR: PLANNING_SANDBOX_PF_RULES_FILE,
+    SECOND_BRAIN_SERVICE_PF_ANCHOR: SECOND_BRAIN_SERVICE_PF_RULES_FILE,
+    SECOND_BRAIN_SANDBOX_PF_ANCHOR: SECOND_BRAIN_SANDBOX_PF_RULES_FILE,
+}
 
 
 def sgg_network(option, listen, clients, ipv6):
@@ -1332,6 +1450,8 @@ class SggNetworksCommon:
         self.assertEqual(STUDIO_PF_RULES, studio(self.OFF, f"builtins.readFile {PF_RULES}"))
         self.assertEqual(PLANNING_PF_RULES, studio(self.OFF, f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
         self.assertEqual(PLANNING_SANDBOX_PF_RULES, studio(self.OFF, f"builtins.readFile {PLANNING_SANDBOX_PF_RULES_FILE}"))
+        self.assertEqual(SECOND_BRAIN_SERVICE_PF_RULES, studio(self.OFF, f"builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE}"))
+        self.assertEqual(SECOND_BRAIN_SANDBOX_PF_RULES, studio(self.OFF, f"builtins.readFile {SECOND_BRAIN_SANDBOX_PF_RULES_FILE}"))
 
     def test_addresses_take_the_sandbox_proxys_cases(self):
         make, move = self.make, moved_to(self.GATEWAY.rsplit(".", 1)[0], self.IPV6.split("::")[0])
@@ -1349,14 +1469,25 @@ class SggNetworksCommon:
                     self.assertTrue(any(f"services.pi-durable.{field} must" in m for m in failed), failed)
 
     def test_refuses_every_other_networks_addresses(self):
-        others = [("192.168.128", "fd85:1c07:74fb:2dc7"), ("192.168.129", "fdd2:4a0c:729f:fb6"),
-                  ("192.168.130", "fd17:b92:207f:9aa0"), self.OTHER_SGG]
+        others = [
+            ("192.168.128", "fd85:1c07:74fb:2dc7"),
+            ("192.168.129", "fdd2:4a0c:729f:fb6"),
+            ("192.168.130", "fd17:b92:207f:9aa0"),
+            self.OTHER_SGG,
+            ("192.168.133", "fd4a:c330:c4cd:c1c"),
+            ("192.168.134", "fd3d:2650:bbac:dd36"),
+        ]
         cases = []
         for prefix, ipv6 in others:
             cases += [self.make(listen=f'"{prefix}.1"'), self.make(clients=f'[ "{self.SUBNET}" "{prefix}.0/24" ]'),
                       self.make(ipv6=f'"{ipv6}::/64"')]
-        names = [f'{{ {self.OPTION}.network = lib.mkForce "{n}"; }}' for n in
-                 ("pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox", self.OTHER_NETWORK)]
+        names = [
+            f'{{ {self.OPTION}.network = lib.mkForce "{n}"; }}'
+            for n in (
+                "pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox",
+                self.OTHER_NETWORK, "pi-durable-second-brain-service", "pi-durable-second-brain-sandbox",
+            )
+        ]
         results = failures(*cases, *names)
         for settings, failed in zip(cases, results):
             with self.subTest(settings):
@@ -1373,7 +1504,7 @@ class SggServiceNetwork(SggNetworksCommon, unittest.TestCase):
     OPTION, NETWORK, TITLE = "sggServiceNetwork", "pi-durable-sgg-service", "SGG service"
     ANCHOR, RULES, RULES_FILE, DAEMON = SGG_SERVICE_PF_ANCHOR, SGG_SERVICE_PF_RULES, SGG_SERVICE_PF_RULES_FILE, SGG_SERVICE_PF_DAEMON
     SUBNET, GATEWAY, IPV6 = "192.168.131.0/24", "192.168.131.1", "fdea:1c81:a6f0:ec26::/64"
-    PORTS = (8892, 8899, 8894, 8896, 8897, 8898)
+    PORTS = (8892, 8899, 8894, 8896, 8897, 8898, 8902, 8904)
     OFF, AGENTS_ADDED = SGG_SERVICE_OFF, ()
     OTHER_SGG, OTHER_NETWORK = ("192.168.132", "fd37:8205:5db:3582"), "pi-durable-sgg-sandbox"
     make = staticmethod(sgg_service)
@@ -1381,15 +1512,17 @@ class SggServiceNetwork(SggNetworksCommon, unittest.TestCase):
     def test_passes_the_host_proxies_and_port_forwarders_and_never_a_sandbox_listener(self):
         self.assertEqual([8896, 8897, 8898], studio("{ }", "config.services.pi-durable.sggServiceNetwork.portForwarderPorts"))
         rules = studio("{ }", f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
-        # No sandbox proxy, replay proxy, push route or read listener.
-        for port in ("8888", "8889", "8893", "8900"):
+        # No sandbox proxy, replay proxy, push route, read listener, Search proxy or Reminders proxy.
+        for port in ("8888", "8889", "8893", "8900", "8901", "8903"):
             self.assertNotIn(f"port {port} ", rules)
 
     def test_ports_follow_the_options(self):
         settings = ("{ modelProxy.port = lib.mkForce 9892; githubProxy.serviceListener.port = lib.mkForce 9899; "
-                    "forgeBroker.port = lib.mkForce 9894; sggServiceNetwork.portForwarderPorts = lib.mkForce [ 9901 9900 ]; }")
+                    "forgeBroker.port = lib.mkForce 9894; sggServiceNetwork.portForwarderPorts = lib.mkForce [ 9901 9900 ]; "
+                    "mailProxy.port = lib.mkForce 9902; calendarProxy.port = lib.mkForce 9904; }")
         expected = SGG_SERVICE_PF_RULES
-        for old, new in (("8892", "9892"), ("8899", "9899"), ("8894", "9894"), ("8896", "9901"), ("8897", "9900")):
+        for old, new in (("8892", "9892"), ("8899", "9899"), ("8894", "9894"), ("8896", "9901"), ("8897", "9900"),
+                         ("8902", "9902"), ("8904", "9904")):
             expected = expected.replace(f"port {old} ", f"port {new} ")
         expected = expected.replace("pass in quick inet proto tcp from { 192.168.131.0/24 } to 192.168.131.1 port 8898 flags S/SA keep state\n", "")
         self.assertEqual(expected, studio(settings, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}"))
@@ -1429,7 +1562,7 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
 
     def test_never_the_read_listener_or_another_host_listener(self):
         rules = studio("{ }", f"builtins.readFile {SGG_SANDBOX_PF_RULES_FILE}")
-        for port in ("8900", "8899", "8892", "8896", "8897", "8898"):
+        for port in ("8900", "8899", "8892", "8896", "8897", "8898", "8901", "8902", "8903", "8904"):
             self.assertNotIn(f"port {port} ", rules)
 
     def config(self, agent, settings="{ }"):
@@ -1504,7 +1637,7 @@ class SggSandboxNetwork(SggNetworksCommon, unittest.TestCase):
         message = "services.pi-durable.sggSandboxNetwork requires services.pi-durable.enable, githubProxy and forgeBroker"
         results = failures(
             "{ }",
-            "{ githubProxy.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; }",
+            f"{{ githubProxy.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; {NO_SGG_CAPABILITIES} }}",
             "{ forgeBroker.enable = lib.mkForce false; }",
             "{ enable = lib.mkForce false; }",
         )
@@ -1587,8 +1720,11 @@ class PlanningNodeFirewall(unittest.TestCase):
         node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-forge-broker.serviceConfig.ProgramArguments")
         for name, settings in {
             "all": "{ }",
-            "the forge broker only": "{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; githubProxy.enable = lib.mkForce false; }",
-            "the proxies only": f"{{ {NO_PLANNING} }}",
+            "the forge broker only": (
+                f"{{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; "
+                f"githubProxy.enable = lib.mkForce false; {NO_SGG_NETWORKS} {NO_SECOND_BRAIN_NETWORKS} {NO_CAPABILITY_PROXIES} }}"
+            ),
+            "the proxies only": f"{{ {NO_PLANNING} {NO_CAPABILITY_PROXIES} }}",
         }.items():
             with self.subTest(name):
                 activation = studio(settings, "config.system.activationScripts.extraActivation.text")
@@ -2028,20 +2164,34 @@ class SggSandboxReplayProxyAllowlist(unittest.TestCase):
 NET_ANCHOR_SCRIPT = REPO / "modules" / "services" / "pi-durable-net-anchor.sh"
 NET_ANCHOR_IMAGE = "pi-durable-planning-agent:30bade4"
 NET_ANCHOR_METRICS = f"{HOME}/.local/state/pi-durable-net-anchors/metrics"
-NET_ANCHORS = {"pi-durable-sgg": "pi-durable-net-anchor-pi-durable-sgg",
-               "pi-durable-planning": "pi-durable-net-anchor-pi-durable-planning",
-               "pi-durable-planning-sandbox": "pi-durable-net-anchor-pi-durable-planning-sandbox",
-               "pi-durable-sgg-service": "pi-durable-net-anchor-pi-durable-sgg-service",
-               "pi-durable-sgg-sandbox": "pi-durable-net-anchor-pi-durable-sgg-sandbox"}
+NET_ANCHORS = {
+    "pi-durable-sgg": "pi-durable-net-anchor-pi-durable-sgg",
+    "pi-durable-planning": "pi-durable-net-anchor-pi-durable-planning",
+    "pi-durable-planning-sandbox": "pi-durable-net-anchor-pi-durable-planning-sandbox",
+    "pi-durable-sgg-service": "pi-durable-net-anchor-pi-durable-sgg-service",
+    "pi-durable-sgg-sandbox": "pi-durable-net-anchor-pi-durable-sgg-sandbox",
+    "pi-durable-second-brain-service": "pi-durable-net-anchor-pi-durable-second-brain-service",
+    "pi-durable-second-brain-sandbox": "pi-durable-net-anchor-pi-durable-second-brain-sandbox",
+}
 NET_ANCHOR_ALERTS = {"PiDurableNetAnchorRestarted": "warning", "PiDurableNetAnchorDown": "critical",
                      "PiDurableNetAnchorGatewayMissing": "critical"}
 # Each network's own gateway, then the gateways of the networks before it (the
 # sandbox's first, then the planning network's, planning's sandbox network's,
-# SGG's service network's and SGG's sandbox network's: the order they were made).
-NET_ANCHOR_GATEWAYS = {"pi-durable-sgg": ["192.168.128.1"], "pi-durable-planning": ["192.168.129.1", "192.168.128.1"],
-                       "pi-durable-planning-sandbox": ["192.168.130.1", "192.168.128.1", "192.168.129.1"],
-                       "pi-durable-sgg-service": ["192.168.131.1", "192.168.128.1", "192.168.129.1", "192.168.130.1"],
-                       "pi-durable-sgg-sandbox": ["192.168.132.1", "192.168.128.1", "192.168.129.1", "192.168.130.1", "192.168.131.1"]}
+# SGG's service network's, SGG's sandbox network's, second-brain's service
+# network's and second-brain's sandbox network's: the order they were made).
+NET_ANCHOR_GATEWAYS = {
+    "pi-durable-sgg": ["192.168.128.1"],
+    "pi-durable-planning": ["192.168.129.1", "192.168.128.1"],
+    "pi-durable-planning-sandbox": ["192.168.130.1", "192.168.128.1", "192.168.129.1"],
+    "pi-durable-sgg-service": ["192.168.131.1", "192.168.128.1", "192.168.129.1", "192.168.130.1"],
+    "pi-durable-sgg-sandbox": ["192.168.132.1", "192.168.128.1", "192.168.129.1", "192.168.130.1", "192.168.131.1"],
+    "pi-durable-second-brain-service": [
+        "192.168.133.1", "192.168.128.1", "192.168.129.1", "192.168.130.1", "192.168.131.1", "192.168.132.1",
+    ],
+    "pi-durable-second-brain-sandbox": [
+        "192.168.134.1", "192.168.128.1", "192.168.129.1", "192.168.130.1", "192.168.131.1", "192.168.132.1", "192.168.133.1",
+    ],
+}
 
 
 class NetAnchors(unittest.TestCase):
@@ -2094,16 +2244,27 @@ class NetAnchors(unittest.TestCase):
             ("planning off", f"{{ {NO_PLANNING} planning.network = lib.mkForce null; }}", ["pi-durable-sgg"]),
             ("planning off, its networks still named", f"{{ {NO_PLANNING} }}", ["pi-durable-sgg"]),
             ("planning's sandbox network off", "{ planningSandbox.enable = lib.mkForce false; }",
-             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-sgg-service", "pi-durable-sgg-sandbox"]),
-            ("SGG's service network off", "{ sggServiceNetwork.enable = lib.mkForce false; }",
-             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox", "pi-durable-sgg-sandbox"]),
+             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-sgg-service", "pi-durable-sgg-sandbox",
+              "pi-durable-second-brain-service", "pi-durable-second-brain-sandbox"]),
+            ("SGG's service network off", SGG_SERVICE_OFF,
+             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox", "pi-durable-sgg-sandbox",
+              "pi-durable-second-brain-service", "pi-durable-second-brain-sandbox"]),
             ("SGG's sandbox network off", "{ sggSandboxNetwork.enable = lib.mkForce false; }",
-             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox", "pi-durable-sgg-service"]),
+             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox", "pi-durable-sgg-service",
+              "pi-durable-second-brain-service", "pi-durable-second-brain-sandbox"]),
+            ("second-brain's networks off", f"{{ {NO_SECOND_BRAIN_NETWORKS} }}",
+             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox",
+              "pi-durable-sgg-service", "pi-durable-sgg-sandbox"]),
+            ("second-brain's sandbox network off", "{ secondBrainSandboxNetwork.enable = lib.mkForce false; }",
+             ["pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox",
+              "pi-durable-sgg-service", "pi-durable-sgg-sandbox", "pi-durable-second-brain-service"]),
             ("no networks named", "{ proxy.network = lib.mkForce null; planning.network = lib.mkForce null; planningSandbox.network = lib.mkForce null; "
-             "sggServiceNetwork.network = lib.mkForce null; sggSandboxNetwork.network = lib.mkForce null; }", []),
+             "sggServiceNetwork.network = lib.mkForce null; sggSandboxNetwork.network = lib.mkForce null; "
+             "secondBrainServiceNetwork.network = lib.mkForce null; secondBrainSandboxNetwork.network = lib.mkForce null; }", []),
             ("disabled", "{ enable = lib.mkForce false; }", []),
             ("sandbox network only unnamed", "{ proxy.network = lib.mkForce null; }",
-             ["pi-durable-planning", "pi-durable-planning-sandbox", "pi-durable-sgg-service", "pi-durable-sgg-sandbox"]),
+             ["pi-durable-planning", "pi-durable-planning-sandbox", "pi-durable-sgg-service", "pi-durable-sgg-sandbox",
+              "pi-durable-second-brain-service", "pi-durable-second-brain-sandbox"]),
         ):
             with self.subTest(name):
                 s = studio(settings, SUMMARY)
@@ -2226,6 +2387,8 @@ class NetAnchorAlerts(unittest.TestCase):
         self.assertIn('absent(pi_durable_net_anchor_up{network="pi-durable-planning-sandbox"})', by_name["PiDurableNetAnchorDown"]["expr"])
         self.assertIn('absent(pi_durable_net_anchor_up{network="pi-durable-sgg-service"})', by_name["PiDurableNetAnchorDown"]["expr"])
         self.assertIn('absent(pi_durable_net_anchor_up{network="pi-durable-sgg-sandbox"})', by_name["PiDurableNetAnchorDown"]["expr"])
+        self.assertIn('absent(pi_durable_net_anchor_up{network="pi-durable-second-brain-service"})', by_name["PiDurableNetAnchorDown"]["expr"])
+        self.assertIn('absent(pi_durable_net_anchor_up{network="pi-durable-second-brain-sandbox"})', by_name["PiDurableNetAnchorDown"]["expr"])
         self.assertIn("(time() - pi_durable_net_anchor_last_check_timestamp_seconds) > 300", by_name["PiDurableNetAnchorDown"]["expr"])
         self.assertEqual("pi_durable_net_anchor_up == 1 and pi_durable_net_anchor_gateway_present == 0",
                          by_name["PiDurableNetAnchorGatewayMissing"]["expr"])
@@ -2995,7 +3158,7 @@ class Supervisor(unittest.TestCase):
         self.assertNotIn("pi-durable-supervisor", activation)
         self.assertNotIn("supervisor-main", activation)
         # Alone (no gateway listener), the shared Node gets no exception.
-        alone = f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} }}"
+        alone = f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} }}"
         s = studio(alone, SUMMARY)
         self.assertEqual([], s["failed"])
         self.assertIn("pi-durable-supervisor", s["agents"])
@@ -3401,7 +3564,7 @@ class PlanningModelProxy(unittest.TestCase):
             "{ }",
             "{ modelProxy.enable = lib.mkForce false; }",
             f"{{ {NO_PLANNING.replace('planning.modelProxy = lib.mkForce false;', '')} }}",
-            "{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false; }",
+            f"{{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; {NO_SGG_NETWORKS} {NO_SECOND_BRAIN_NETWORKS} }}",
         )
         self.assertEqual([], accepted)
         self.assertEqual([], off_without)
@@ -3481,8 +3644,11 @@ class HostAgent(unittest.TestCase):
     PROBE = 'config.services.monitoring.blackbox.contentProbes."SGG pre-review"'
     LINKS = "map (l: { inherit (l) title url; }) config.services.dashy.piDurableLinks"
     HOST_PROXIES = ("pi-durable-model-proxy", "pi-durable-github-proxy", "pi-durable-forge-broker", "pi-durable-supervisor",
+                    "pi-durable-search-proxy", "pi-durable-mail-proxy", "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
                     "pi-durable-proxy", "pi-durable-replay-proxy", "pi-durable-sgg-sandbox-proxy",
-                    "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-net-anchor-pi-durable-sgg")
+                    "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-second-brain-sandbox-proxy",
+                    "pi-durable-net-anchor-pi-durable-sgg", "pi-durable-net-anchor-pi-durable-second-brain-service",
+                    "pi-durable-net-anchor-pi-durable-second-brain-sandbox")
 
     def test_studio_runs_without_the_host_agent_since_the_cut_over(self):
         self.assertIs(False, studio("{ }", "config.services.pi-durable.hostAgent"))
@@ -3546,7 +3712,8 @@ class HostAgent(unittest.TestCase):
         self.assertIn("to 192.168.131.1 port 8892 flags S/SA keep state\n", service)
         self.assertEqual(SGG_SANDBOX_PF_RULES, sandbox)
         self.assertIn("to 192.168.132.1 port 8893 flags S/SA keep state\n", sandbox)
-        for rules_file in (SGG_SERVICE_PF_RULES_FILE, SGG_SANDBOX_PF_RULES_FILE, PLANNING_PF_RULES_FILE, PLANNING_SANDBOX_PF_RULES_FILE):
+        for rules_file in (SGG_SERVICE_PF_RULES_FILE, SGG_SANDBOX_PF_RULES_FILE, PLANNING_PF_RULES_FILE, PLANNING_SANDBOX_PF_RULES_FILE,
+                           SECOND_BRAIN_SERVICE_PF_RULES_FILE, SECOND_BRAIN_SANDBOX_PF_RULES_FILE):
             self.assertEqual(studio(self.ON, f"builtins.readFile {rules_file}"), studio(self.OFF, f"builtins.readFile {rules_file}"))
 
     def test_off_keeps_the_proxies_assertions_and_refusals(self):
@@ -3587,10 +3754,6 @@ class HostAgent(unittest.TestCase):
 
 REMINDERS_FIREWALL = "# === pi-durable Reminders proxy firewall ==="
 CALENDAR_FIREWALL = "# === pi-durable Calendar proxy firewall ==="
-ALL_CAPABILITY_PROXIES = (
-    "{ searchProxy.enable = true; mailProxy.enable = true; "
-    "remindersProxy.enable = true; calendarProxy.enable = true; }"
-)
 BAD_PATHS = (
     '""', '"/"', '"reminders-proxy"', '"./reminders-proxy"', '"relative/path.json"',
     '"~/.local/bin/reminders-proxy"', '"/Users/bryan/.local/bin/reminders-proxy/"',
@@ -3607,28 +3770,36 @@ BAD_PATHS = (
 class CapabilityProxies(unittest.TestCase):
     """Search (8901), Mail (8902), Reminders (8903) and Calendar (8904) host proxies."""
 
-    def test_disabled_by_default_on_studio(self):
+    def test_commissioned_on_studio_and_off_by_default_in_module(self):
         s = studio("{ }", SUMMARY)
         self.assertEqual([], s["failed"])
+        off_settings = f"{{ {NO_CAPABILITY_PROXIES} {NO_SGG_CAPABILITIES} {NO_SECOND_BRAIN_CAPABILITIES} }}"
+        s_off = studio(off_settings, SUMMARY)
+        self.assertEqual([], s_off["failed"])
         for opt, agent in (
             ("searchProxy", "pi-durable-search-proxy"),
             ("mailProxy", "pi-durable-mail-proxy"),
             ("remindersProxy", "pi-durable-reminders-proxy"),
             ("calendarProxy", "pi-durable-calendar-proxy"),
         ):
-            self.assertIs(False, studio("{ }", f"config.services.pi-durable.{opt}.enable"))
-            self.assertNotIn(agent, s["agents"])
-        self.assertNotIn(REMINDERS_FIREWALL, s["activation"])
-        self.assertNotIn(CALENDAR_FIREWALL, s["activation"])
+            with self.subTest(opt):
+                self.assertIs(True, studio("{ }", f"config.services.pi-durable.{opt}.enable"))
+                self.assertIs(False, studio("{ }", f'(builtins.getFlake "path:{REPO}").darwinConfigurations.studio.options.services.pi-durable.{opt}.enable.default'))
+                self.assertIn(agent, s["agents"])
+                self.assertNotIn(agent, s_off["agents"])
+        self.assertIn(REMINDERS_FIREWALL, s["activation"])
+        self.assertIn(CALENDAR_FIREWALL, s["activation"])
+        self.assertNotIn(REMINDERS_FIREWALL, s_off["activation"])
+        self.assertNotIn(CALENDAR_FIREWALL, s_off["activation"])
 
     def test_all_four_agents_run_contract_commands_without_secrets(self):
-        s = studio(ALL_CAPABILITY_PROXIES, SUMMARY)
+        s = studio("{ }", SUMMARY)
         self.assertEqual([], s["failed"])
-        node = studio(ALL_CAPABILITY_PROXIES, "builtins.head config.launchd.user.agents.pi-durable-model-proxy.serviceConfig.ProgramArguments")
+        node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-model-proxy.serviceConfig.ProgramArguments")
         self.assertRegex(node, r"^/nix/store/[0-9a-z]{32}-nodejs-slim-24\.[0-9.]+/bin/node$")
 
         # Search proxy: Nix Node, `run --config`, HOME only, no WorkingDirectory.
-        search = studio(ALL_CAPABILITY_PROXIES, f"{AGENTS}.pi-durable-search-proxy.serviceConfig")
+        search = studio("{ }", f"{AGENTS}.pi-durable-search-proxy.serviceConfig")
         self.assertEqual("org.nixos.pi-durable-search-proxy", search["Label"])
         self.assertEqual(
             [node, f"{DEPLOYMENT}/dist/workspaces/proxies/src/search-main.js", "run", "--config", f"{HOME}/.config/pi-durable/search-proxy.json"],
@@ -3642,7 +3813,7 @@ class CapabilityProxies(unittest.TestCase):
         self.assertEqual("/tmp/pi-durable-search-proxy.error.log", search["StandardErrorPath"])
 
         # Mail proxy: Nix Node, `serve --config`, HOME only, no WorkingDirectory.
-        mail = studio(ALL_CAPABILITY_PROXIES, f"{AGENTS}.pi-durable-mail-proxy.serviceConfig")
+        mail = studio("{ }", f"{AGENTS}.pi-durable-mail-proxy.serviceConfig")
         self.assertEqual("org.nixos.pi-durable-mail-proxy", mail["Label"])
         self.assertEqual(
             [node, f"{DEPLOYMENT}/dist/workspaces/proxies/src/mail-main.js", "serve", "--config", f"{HOME}/.config/pi-durable/mail-proxy.json"],
@@ -3661,7 +3832,7 @@ class CapabilityProxies(unittest.TestCase):
             ("pi-durable-calendar-proxy", f"{HOME}/.local/bin/calendar-proxy", f"{HOME}/.config/pi-durable/calendar-proxy.json"),
         ):
             with self.subTest(name):
-                agent = studio(ALL_CAPABILITY_PROXIES, f"{AGENTS}.{name}.serviceConfig")
+                agent = studio("{ }", f"{AGENTS}.{name}.serviceConfig")
                 self.assertEqual(f"org.nixos.{name}", agent["Label"])
                 self.assertEqual([binary, "serve", "--config", cfg_file], agent["ProgramArguments"])
                 self.assertNotIn("node", agent["ProgramArguments"][0])
@@ -3679,7 +3850,7 @@ class CapabilityProxies(unittest.TestCase):
 
     def test_firewall_exceptions_for_shared_node_and_signed_eventkit_binaries(self):
         node = studio("{ }", "builtins.head config.launchd.user.agents.pi-durable-model-proxy.serviceConfig.ProgramArguments")
-        activation = studio(ALL_CAPABILITY_PROXIES, "config.system.activationScripts.extraActivation.text")
+        activation = studio("{ }", "config.system.activationScripts.extraActivation.text")
         self.assertEqual(1, activation.count(NODE_FIREWALL))
         self.assertEqual(1, activation.count(f"socketfilterfw --add {node} "))
         self.assertEqual(1, activation.count(f"socketfilterfw --unblock {node} "))
@@ -3693,11 +3864,14 @@ class CapabilityProxies(unittest.TestCase):
             self.assertEqual(1, activation.count(f"socketfilterfw --add {binary} "))
             self.assertEqual(1, activation.count(f"socketfilterfw --unblock {binary} "))
 
-        # Search or Mail proxy alone (without model/github/forge) still grants Nix Node its single firewall exception.
-        base_no_node = f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} }}"
-        for opt in ("searchProxy", "mailProxy"):
+        # Search or Mail proxy alone (without model/github/forge or the other Node proxy) still grants Nix Node its single firewall exception.
+        base_no_node = (
+            f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
+            f"{NO_PLANNING} remindersProxy.enable = lib.mkForce false; calendarProxy.enable = lib.mkForce false; }}"
+        )
+        for opt, other in (("searchProxy", "mailProxy"), ("mailProxy", "searchProxy")):
             with self.subTest(only=opt):
-                only = base_no_node[:-1] + f" {opt}.enable = true; }}"
+                only = base_no_node[:-1] + f" {other}.enable = lib.mkForce false; }}"
                 s = studio(only, SUMMARY)
                 self.assertEqual([], s["failed"])
                 self.assertEqual(1, s["activation"].count(NODE_FIREWALL))
@@ -3705,10 +3879,10 @@ class CapabilityProxies(unittest.TestCase):
 
         # Custom binary and configFile paths follow into launchd and socketfilterfw.
         custom = (
-            '{ remindersProxy = { enable = true; binary = "/opt/signed/reminders-proxy"; '
-            'configFile = "/Users/bryan/.config/pi-durable/custom-reminders.json"; }; '
-            'calendarProxy = { enable = true; binary = "/opt/signed/calendar-proxy"; '
-            'configFile = "/Users/bryan/.config/pi-durable/custom-calendar.json"; }; }'
+            '{ remindersProxy = { binary = lib.mkForce "/opt/signed/reminders-proxy"; '
+            'configFile = lib.mkForce "/Users/bryan/.config/pi-durable/custom-reminders.json"; }; '
+            'calendarProxy = { binary = lib.mkForce "/opt/signed/calendar-proxy"; '
+            'configFile = lib.mkForce "/Users/bryan/.config/pi-durable/custom-calendar.json"; }; }'
         )
         s = studio(custom, SUMMARY)
         self.assertEqual([], s["failed"])
@@ -3723,25 +3897,25 @@ class CapabilityProxies(unittest.TestCase):
         cases = []
         for opt in ("searchProxy", "mailProxy", "remindersProxy", "calendarProxy"):
             cases.append((f"services.pi-durable.{opt} requires services.pi-durable.enable",
-                          f"{{ enable = lib.mkForce false; {opt}.enable = true; }}"))
+                          f"{{ enable = lib.mkForce false; {opt}.enable = lib.mkForce true; }}"))
             for bad in BAD_PATHS:
                 cases.append((f"services.pi-durable.{opt}.configFile must be a normalized absolute path",
-                              f"{{ {opt} = {{ enable = true; configFile = {bad}; }}; }}"))
+                              f"{{ {opt}.configFile = lib.mkForce {bad}; }}"))
         for opt in ("remindersProxy", "calendarProxy"):
             for bad in BAD_PATHS:
                 cases.append((f"services.pi-durable.{opt}.binary must be a normalized absolute path",
-                              f"{{ {opt} = {{ enable = true; binary = {bad}; }}; }}"))
+                              f"{{ {opt}.binary = lib.mkForce {bad}; }}"))
         # Duplicate binary between Reminders and Calendar.
         cases.append((
             "remindersProxy.binary must differ from services.pi-durable.calendarProxy.binary",
-            '{ remindersProxy = { enable = true; binary = "/Users/bryan/.local/bin/same-proxy"; }; '
-            'calendarProxy = { enable = true; binary = "/Users/bryan/.local/bin/same-proxy"; }; }',
+            '{ remindersProxy.binary = lib.mkForce "/Users/bryan/.local/bin/same-proxy"; '
+            'calendarProxy.binary = lib.mkForce "/Users/bryan/.local/bin/same-proxy"; }',
         ))
         # Duplicate configFile between two enabled capability proxies.
         cases.append((
             "searchProxy.configFile must differ",
-            '{ searchProxy = { enable = true; configFile = "/Users/bryan/.config/pi-durable/shared.json"; }; '
-            'mailProxy = { enable = true; configFile = "/Users/bryan/.config/pi-durable/shared.json"; }; }',
+            '{ searchProxy.configFile = lib.mkForce "/Users/bryan/.config/pi-durable/shared.json"; '
+            'mailProxy.configFile = lib.mkForce "/Users/bryan/.config/pi-durable/shared.json"; }',
         ))
 
         results = failures(*(settings for _, settings in cases))
@@ -3754,14 +3928,14 @@ class CapabilityProxies(unittest.TestCase):
         # pages (8790, 8791, 8792), port forwarders (8896, 8897, 8898), and each other.
         clashing_existing = (8888, 8889, 8892, 8893, 8894, 8899, 8900, 8790, 8791, 8792, 8896, 8897, 8898)
         cases = [
-            (f"services.pi-durable.{opt}.port must differ", f"{{ {opt} = {{ enable = true; port = {p}; }}; }}")
+            (f"services.pi-durable.{opt}.port must differ", f"{{ {opt}.port = lib.mkForce {p}; }}")
             for opt in ("searchProxy", "mailProxy", "remindersProxy", "calendarProxy")
             for p in clashing_existing
         ] + [
-            ("services.pi-durable.mailProxy.port must differ", "{ searchProxy.enable = true; mailProxy = { enable = true; port = 8901; }; }"),
-            ("services.pi-durable.remindersProxy.port must differ", "{ mailProxy.enable = true; remindersProxy = { enable = true; port = 8902; }; }"),
-            ("services.pi-durable.calendarProxy.port must differ", "{ remindersProxy.enable = true; calendarProxy = { enable = true; port = 8903; }; }"),
-            ("services.pi-durable.searchProxy.port must differ", "{ calendarProxy.enable = true; searchProxy = { enable = true; port = 8904; }; }"),
+            ("services.pi-durable.mailProxy.port must differ", "{ mailProxy.port = lib.mkForce 8901; }"),
+            ("services.pi-durable.remindersProxy.port must differ", "{ remindersProxy.port = lib.mkForce 8902; }"),
+            ("services.pi-durable.calendarProxy.port must differ", "{ calendarProxy.port = lib.mkForce 8903; }"),
+            ("services.pi-durable.searchProxy.port must differ", "{ searchProxy.port = lib.mkForce 8904; }"),
         ]
         results = failures(*(settings for _, settings in cases))
         for (expected, settings), failed in zip(cases, results):
@@ -3769,90 +3943,48 @@ class CapabilityProxies(unittest.TestCase):
                 self.assertTrue(any(expected in m for m in failed), failed)
 
 
-SECOND_BRAIN_SERVICE_PF_ANCHOR = "com.apple/105.pi-durable-second-brain-service"
-SECOND_BRAIN_SERVICE_PF_DAEMON = "config.launchd.daemons.pi-durable-second-brain-service-pf.serviceConfig"
-SECOND_BRAIN_SERVICE_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-second-brain-service.pf") {SECOND_BRAIN_SERVICE_PF_DAEMON}.ProgramArguments))'
-SECOND_BRAIN_SANDBOX_PF_ANCHOR = "com.apple/106.pi-durable-second-brain-sandbox"
-SECOND_BRAIN_SANDBOX_PF_DAEMON = "config.launchd.daemons.pi-durable-second-brain-sandbox-pf.serviceConfig"
-SECOND_BRAIN_SANDBOX_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-second-brain-sandbox.pf") {SECOND_BRAIN_SANDBOX_PF_DAEMON}.ProgramArguments))'
 SECOND_BRAIN_SANDBOX_PROXY = f"{AGENTS}.pi-durable-second-brain-sandbox-proxy.serviceConfig"
 
-SECOND_BRAIN_SERVICE_BASE_PF_RULES = (
-    "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
-    + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
-              for p in (8892, 8894, 8896)) +
-    "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
-    "block return in quick on ! lo0 inet6 from fd9b:1234:5678:133::/64 to any\n"
-    f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
-)
-SECOND_BRAIN_SERVICE_FULL_PF_RULES = (
-    "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
-    + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
-              for p in (8892, 8894, 8896, 8901, 8902, 8903, 8904)) +
-    "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
-    "block return in quick on ! lo0 inet6 from fd9b:1234:5678:133::/64 to any\n"
-    f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
-)
-SECOND_BRAIN_SANDBOX_PF_RULES = (
-    "# Pi Durable second-brain sandbox network isolation: nix-configs modules/services/pi-durable.nix\n"
-    + "".join(f"pass in quick inet proto tcp from {{ 192.168.134.0/24 }} to 192.168.134.1 port {p} flags S/SA keep state\n"
-              for p in (8888, 8894)) +
-    "block return in quick on ! lo0 inet from { 192.168.134.0/24 } to any\n"
-    "block return in quick on ! lo0 inet6 from fd9b:1234:5678:134::/64 to any\n"
-    f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
-)
+
+def second_brain_service(listen='"192.168.133.1"', clients='[ "192.168.133.0/24" ]', ipv6=f'"{SECOND_BRAIN_SERVICE_IPV6}"'):
+    return sgg_network("secondBrainServiceNetwork", listen, clients, ipv6)
 
 
-def second_brain_service(
-    listen='"192.168.133.1"',
-    clients='[ "192.168.133.0/24" ]',
-    ipv6='"fd9b:1234:5678:133::/64"',
-    network='"pi-durable-second-brain-service"',
-    caps=False,
-    extra="",
-):
-    cap_block = (
-        "searchProxy.enable = true; mailProxy.enable = true; "
-        "remindersProxy.enable = true; calendarProxy.enable = true; "
-        if caps else ""
-    )
-    svc_caps = (
-        "searchProxy = true; mailProxy = true; remindersProxy = true; calendarProxy = true; "
-        if caps else ""
-    )
-    net_attr = f"network = {network}; " if network is not None else ""
-    return (
-        f"{{ {cap_block} secondBrainServiceNetwork = {{ enable = true; {net_attr}"
-        f"listenAddress = {listen}; allowedClients = {clients}; ipv6Subnet = {ipv6}; "
-        f"{svc_caps} }}; {extra} }}"
-    )
-
-
-def second_brain_both(
-    sandbox_listen='"192.168.134.1"',
-    sandbox_clients='[ "192.168.134.0/24" ]',
-    sandbox_ipv6='"fd9b:1234:5678:134::/64"',
-    sandbox_network='"pi-durable-second-brain-sandbox"',
-    service_network='"pi-durable-second-brain-service"',
-    caps=True,
-    extra="",
-    sandbox_extra="",
-):
-    sbx_net_attr = f"network = {sandbox_network}; " if sandbox_network is not None else ""
-    return second_brain_service(
-        network=service_network,
-        caps=caps,
-        extra=(
-            f"secondBrainSandboxNetwork = {{ enable = true; {sbx_net_attr}listenAddress = {sandbox_listen}; "
-            f"allowedClients = {sandbox_clients}; ipv6Subnet = {sandbox_ipv6}; {sandbox_extra} }}; {extra}"
-        ),
-    )
+def second_brain_sandbox(listen='"192.168.134.1"', clients='[ "192.168.134.0/24" ]', ipv6=f'"{SECOND_BRAIN_SANDBOX_IPV6}"'):
+    return sgg_network("secondBrainSandboxNetwork", listen, clients, ipv6)
 
 
 class SecondBrainNetworks(unittest.TestCase):
     """Second-brain's service (105) and sandbox (106) VM networks, pf anchors, tinyproxy and anchor VMs."""
 
-    def test_disabled_by_default_on_studio_with_documented_defaults(self):
+    def test_commissioned_on_studio_with_off_by_default_module_defaults(self):
+        self.assertEqual(
+            {
+                "enable": True,
+                "network": "pi-durable-second-brain-service",
+                "listenAddress": "192.168.133.1",
+                "allowedClients": ["192.168.133.0/24"],
+                "ipv6Subnet": SECOND_BRAIN_SERVICE_IPV6,
+                "portForwarderPorts": [8896],
+                "searchProxy": True,
+                "mailProxy": True,
+                "remindersProxy": True,
+                "calendarProxy": True,
+            },
+            studio("{ }", "{ inherit (config.services.pi-durable.secondBrainServiceNetwork) enable network listenAddress allowedClients ipv6Subnet portForwarderPorts searchProxy mailProxy remindersProxy calendarProxy; }"),
+        )
+        self.assertEqual(
+            {
+                "enable": True,
+                "network": "pi-durable-second-brain-sandbox",
+                "listenAddress": "192.168.134.1",
+                "allowedClients": ["192.168.134.0/24"],
+                "ipv6Subnet": SECOND_BRAIN_SANDBOX_IPV6,
+                "sandboxProxy": {"port": 8888, "allowedDomains": PACKAGE_HOSTS},
+            },
+            studio("{ }", "{ inherit (config.services.pi-durable.secondBrainSandboxNetwork) enable network listenAddress allowedClients ipv6Subnet sandboxProxy; }"),
+        )
+        # Module option defaults remain off-by-default for every other host.
         self.assertEqual(
             {
                 "enable": False,
@@ -3863,7 +3995,7 @@ class SecondBrainNetworks(unittest.TestCase):
                 "remindersProxy": False,
                 "calendarProxy": False,
             },
-            studio("{ }", "{ inherit (config.services.pi-durable.secondBrainServiceNetwork) enable network portForwarderPorts searchProxy mailProxy remindersProxy calendarProxy; }"),
+            studio("{ }", f'let o = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio.options.services.pi-durable.secondBrainServiceNetwork; in {{ enable = o.enable.default; network = o.network.default; portForwarderPorts = o.portForwarderPorts.default; searchProxy = o.searchProxy.default; mailProxy = o.mailProxy.default; remindersProxy = o.remindersProxy.default; calendarProxy = o.calendarProxy.default; }}'),
         )
         self.assertEqual(
             {
@@ -3871,36 +4003,41 @@ class SecondBrainNetworks(unittest.TestCase):
                 "network": None,
                 "sandboxProxy": {"port": 8888, "allowedDomains": PACKAGE_HOSTS},
             },
-            studio("{ }", "{ inherit (config.services.pi-durable.secondBrainSandboxNetwork) enable network sandboxProxy; }"),
+            studio("{ }", f'let o = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio.options.services.pi-durable.secondBrainSandboxNetwork; in {{ enable = o.enable.default; network = o.network.default; sandboxProxy = {{ port = o.sandboxProxy.port.default; allowedDomains = o.sandboxProxy.allowedDomains.default; }}; }}'),
         )
-        s = studio("{ }", SUMMARY)
-        self.assertNotIn("pi-durable-second-brain-sandbox-proxy", s["agents"])
-        self.assertNotIn("pi-durable-net-anchor-pi-durable-second-brain-service", s["agents"])
-        self.assertNotIn("pi-durable-net-anchor-pi-durable-second-brain-sandbox", s["agents"])
-        self.assertNotIn("pi-durable-second-brain-service-pf", s["system"])
-        self.assertNotIn("pi-durable-second-brain-sandbox-pf", s["system"])
+
+        # Forcing both networks off declares none of their agents or pf daemons and leaves other anchors unchanged.
+        off = f"{{ {NO_SECOND_BRAIN_NETWORKS} }}"
+        s_off = studio(off, SUMMARY)
+        self.assertEqual([], s_off["failed"])
+        self.assertNotIn("pi-durable-second-brain-sandbox-proxy", s_off["agents"])
+        self.assertNotIn("pi-durable-net-anchor-pi-durable-second-brain-service", s_off["agents"])
+        self.assertNotIn("pi-durable-net-anchor-pi-durable-second-brain-sandbox", s_off["agents"])
+        self.assertNotIn("pi-durable-second-brain-service-pf", s_off["system"])
+        self.assertNotIn("pi-durable-second-brain-sandbox-pf", s_off["system"])
+        self.assertEqual(STUDIO_PF_RULES, studio(off, f"builtins.readFile {PF_RULES}"))
+        self.assertEqual(PLANNING_PF_RULES, studio(off, f"builtins.readFile {PLANNING_PF_RULES_FILE}"))
+        self.assertEqual(PLANNING_SANDBOX_PF_RULES, studio(off, f"builtins.readFile {PLANNING_SANDBOX_PF_RULES_FILE}"))
+        self.assertEqual(SGG_SERVICE_PF_RULES, studio(off, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}"))
+        self.assertEqual(SGG_SANDBOX_PF_RULES, studio(off, f"builtins.readFile {SGG_SANDBOX_PF_RULES_FILE}"))
 
         # Enabling without explicit `network` leaves anchor VMs off so `netAnchor.image` is not required.
-        no_anchors = second_brain_both(
-            caps=False,
-            service_network=None,
-            sandbox_network=None,
-            extra=(
-                "proxy.network = lib.mkForce null; planning.network = lib.mkForce null; "
-                "planningSandbox.network = lib.mkForce null; sggServiceNetwork.network = lib.mkForce null; "
-                "sggSandboxNetwork.network = lib.mkForce null; netAnchor.image = lib.mkForce null;"
-            ),
+        no_anchors = (
+            "{ proxy.network = lib.mkForce null; planning.network = lib.mkForce null; "
+            "planningSandbox.network = lib.mkForce null; sggServiceNetwork.network = lib.mkForce null; "
+            "sggSandboxNetwork.network = lib.mkForce null; secondBrainServiceNetwork.network = lib.mkForce null; "
+            "secondBrainSandboxNetwork.network = lib.mkForce null; netAnchor.image = lib.mkForce null; }"
         )
         s_no_anchors = studio(no_anchors, SUMMARY)
         self.assertEqual([], s_no_anchors["failed"])
         self.assertEqual([], [a for a in s_no_anchors["agents"] if "net-anchor" in a])
 
     def test_service_and_sandbox_anchors_pfctl_daemons_and_net_anchors(self):
-        base = second_brain_service(caps=False)
-        full = second_brain_both(caps=True)
+        base = f"{{ {NO_SECOND_BRAIN_CAPABILITIES} secondBrainSandboxNetwork.enable = lib.mkForce false; }}"
+        full = "{ }"
         for label, settings, expected_svc in (
             ("without capability proxies", base, SECOND_BRAIN_SERVICE_BASE_PF_RULES),
-            ("with all four capability proxies and sandbox", full, SECOND_BRAIN_SERVICE_FULL_PF_RULES),
+            ("with all four capability proxies and sandbox", full, SECOND_BRAIN_SERVICE_PF_RULES),
         ):
             with self.subTest(label):
                 s = studio(settings, SUMMARY)
@@ -3923,10 +4060,10 @@ class SecondBrainNetworks(unittest.TestCase):
         # Both anchors parse cleanly under this Mac's /sbin/pfctl -nvf.
         for name, rules_expr, subnet, gateway, ipv6, ports in (
             ("pi-durable-second-brain-service.pf", SECOND_BRAIN_SERVICE_PF_RULES_FILE,
-             "192.168.133.0/24", "192.168.133.1", "fd9b:1234:5678:133::/64",
+             "192.168.133.0/24", "192.168.133.1", SECOND_BRAIN_SERVICE_IPV6,
              (8892, 8894, 8896, 8901, 8902, 8903, 8904)),
             ("pi-durable-second-brain-sandbox.pf", SECOND_BRAIN_SANDBOX_PF_RULES_FILE,
-             "192.168.134.0/24", "192.168.134.1", "fd9b:1234:5678:134::/64",
+             "192.168.134.0/24", "192.168.134.1", SECOND_BRAIN_SANDBOX_IPV6,
              (8888, 8894)),
         ):
             with self.subTest(pfctl=name):
@@ -3975,21 +4112,23 @@ class SecondBrainNetworks(unittest.TestCase):
             self.assertEqual(f"org.nixos.pi-durable-net-anchor-{network}", agent["Label"])
             self.assertEqual(network, agent["ProgramArguments"][2])
             self.assertEqual(expected_gateways, agent["ProgramArguments"][5:])
-        for existing_net, existing_agent in NET_ANCHORS.items():
+        without_second_brain = f"{{ {NO_SECOND_BRAIN_NETWORKS} }}"
+        for existing_net in ("pi-durable-sgg", "pi-durable-planning", "pi-durable-planning-sandbox",
+                             "pi-durable-sgg-service", "pi-durable-sgg-sandbox"):
+            existing_agent = NET_ANCHORS[existing_net]
             self.assertEqual(
-                studio("{ }", f"{AGENTS}.{existing_agent}.serviceConfig.ProgramArguments"),
+                studio(without_second_brain, f"{AGENTS}.{existing_agent}.serviceConfig.ProgramArguments"),
                 studio(full, f"{AGENTS}.{existing_agent}.serviceConfig.ProgramArguments"),
                 existing_net,
             )
 
-        # Service network does NOT require githubProxy.
-        no_github = second_brain_service(caps=False, extra="githubProxy.enable = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false; sggSandboxNetwork.enable = lib.mkForce false;")
+        # Second-brain networks do NOT require githubProxy.
+        no_github = f"{{ githubProxy.enable = lib.mkForce false; {NO_SGG_NETWORKS} }}"
         self.assertEqual([], studio(no_github, SUMMARY)["failed"])
 
     def test_sandbox_proxy_is_tinyproxy_with_package_hosts_only_and_no_github(self):
-        full = second_brain_both(caps=True)
-        agent = studio(full, SECOND_BRAIN_SANDBOX_PROXY)
-        sgg = studio(full, f"{AGENTS}.pi-durable-proxy.serviceConfig")
+        agent = studio("{ }", SECOND_BRAIN_SANDBOX_PROXY)
+        sgg = studio("{ }", f"{AGENTS}.pi-durable-proxy.serviceConfig")
         self.assertEqual("org.nixos.pi-durable-second-brain-sandbox-proxy", agent["Label"])
         self.assertEqual(sgg["ProgramArguments"][:3], agent["ProgramArguments"][:3])
         self.assertTrue(agent["ProgramArguments"][3].endswith("-pi-durable-second-brain-sandbox-tinyproxy.conf"))
@@ -4000,7 +4139,7 @@ class SecondBrainNetworks(unittest.TestCase):
         self.assertEqual("/tmp/pi-durable-second-brain-sandbox-proxy.log", agent["StandardOutPath"])
         self.assertEqual("/tmp/pi-durable-second-brain-sandbox-proxy.error.log", agent["StandardErrorPath"])
 
-        config = studio(full, f"builtins.readFile (builtins.elemAt {SECOND_BRAIN_SANDBOX_PROXY}.ProgramArguments 3)")
+        config = studio("{ }", f"builtins.readFile (builtins.elemAt {SECOND_BRAIN_SANDBOX_PROXY}.ProgramArguments 3)")
         directives = [line for line in config.splitlines() if line.strip()]
         [filter_line] = [line for line in directives if line.startswith("Filter ")]
         self.assertEqual(
@@ -4010,17 +4149,20 @@ class SecondBrainNetworks(unittest.TestCase):
         )
         path = filter_line.split('"')[1]
         self.assertTrue(path.endswith("-pi-durable-second-brain-sandbox-proxy-allowlist"), path)
-        hosts = studio(full, f'lib.splitString "\\n" (lib.removeSuffix "\\n" (builtins.readFile "{path}"))')
+        hosts = studio("{ }", f'lib.splitString "\\n" (lib.removeSuffix "\\n" (builtins.readFile "{path}"))')
         self.assertEqual(PACKAGE_HOSTS, hosts)
         self.assertFalse([h for h in hosts if "github" in h])
         # Shared tinyproxy firewall exception is emitted once, and stays present via tinyproxyListens
-        # even if the legacy proxy.listenAddress is unset.
+        # even when every other tinyproxy listener (legacy, planningSandbox, sggSandboxNetwork) is off.
         tinyproxy = agent["ProgramArguments"][0]
-        activation = studio(full, "config.system.activationScripts.extraActivation.text")
+        activation = studio("{ }", "config.system.activationScripts.extraActivation.text")
         self.assertEqual(1, activation.count(TINYPROXY_FIREWALL))
         self.assertEqual(1, activation.count(f"socketfilterfw --add {tinyproxy} "))
-        no_legacy = second_brain_both(caps=False, extra="proxy.listenAddress = lib.mkForce null;")
-        no_legacy_act = studio(no_legacy, "config.system.activationScripts.extraActivation.text")
+        only_second_brain_tinyproxy = (
+            "{ proxy.listenAddress = lib.mkForce null; planningSandbox.enable = lib.mkForce false; "
+            "sggSandboxNetwork.enable = lib.mkForce false; }"
+        )
+        no_legacy_act = studio(only_second_brain_tinyproxy, "config.system.activationScripts.extraActivation.text")
         self.assertEqual(1, no_legacy_act.count(TINYPROXY_FIREWALL))
         self.assertEqual(1, no_legacy_act.count(f"socketfilterfw --add {tinyproxy} "))
 
@@ -4028,23 +4170,23 @@ class SecondBrainNetworks(unittest.TestCase):
         # Missing dependencies & capability toggles without host proxies.
         dep_cases = [
             ("secondBrainServiceNetwork requires services.pi-durable.enable, modelProxy and forgeBroker",
-             second_brain_service(extra="modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; sggServiceNetwork.enable = lib.mkForce false;")),
+             f"{{ modelProxy.enable = lib.mkForce false; planning.modelProxy = lib.mkForce false; {NO_SGG_NETWORKS} }}"),
             ("secondBrainServiceNetwork requires services.pi-durable.enable, modelProxy and forgeBroker",
-             second_brain_service(extra="forgeBroker.enable = lib.mkForce false;")),
+             "{ forgeBroker.enable = lib.mkForce false; }"),
             ("secondBrainServiceNetwork requires services.pi-durable.enable, modelProxy and forgeBroker",
-             second_brain_service(extra="enable = lib.mkForce false;")),
+             "{ enable = lib.mkForce false; }"),
             ("secondBrainSandboxNetwork requires services.pi-durable.enable, secondBrainServiceNetwork and forgeBroker",
-             '{ secondBrainSandboxNetwork = { enable = true; listenAddress = "192.168.134.1"; allowedClients = [ "192.168.134.0/24" ]; ipv6Subnet = "fd9b:1234:5678:134::/64"; }; }'),
+             f"{{ secondBrainServiceNetwork.enable = lib.mkForce false; {NO_SECOND_BRAIN_CAPABILITIES} }}"),
             ("secondBrainServiceNetwork.searchProxy requires services.pi-durable.searchProxy.enable and secondBrainServiceNetwork.enable",
-             second_brain_service(extra="secondBrainServiceNetwork.searchProxy = true;")),
+             "{ searchProxy.enable = lib.mkForce false; }"),
             ("secondBrainServiceNetwork.mailProxy requires services.pi-durable.mailProxy.enable and secondBrainServiceNetwork.enable",
-             second_brain_service(extra="secondBrainServiceNetwork.mailProxy = true;")),
+             "{ mailProxy.enable = lib.mkForce false; }"),
             ("secondBrainServiceNetwork.remindersProxy requires services.pi-durable.remindersProxy.enable and secondBrainServiceNetwork.enable",
-             second_brain_service(extra="secondBrainServiceNetwork.remindersProxy = true;")),
+             "{ remindersProxy.enable = lib.mkForce false; }"),
             ("secondBrainServiceNetwork.calendarProxy requires services.pi-durable.calendarProxy.enable and secondBrainServiceNetwork.enable",
-             second_brain_service(extra="secondBrainServiceNetwork.calendarProxy = true;")),
+             "{ calendarProxy.enable = lib.mkForce false; }"),
             ("secondBrainServiceNetwork.searchProxy requires services.pi-durable.searchProxy.enable and secondBrainServiceNetwork.enable",
-             "{ searchProxy.enable = true; secondBrainServiceNetwork.searchProxy = true; }"),
+             "{ secondBrainServiceNetwork.enable = lib.mkForce false; }"),
         ]
         # Cross-network IPv4/CIDR/IPv6 collisions against all 6 other networks.
         studio_nets = (
@@ -4064,41 +4206,47 @@ class SecondBrainNetworks(unittest.TestCase):
                 ("secondBrainServiceNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
                  second_brain_service(ipv6=f'"{ipv6}::/64"')),
                 ("secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-                 second_brain_both(caps=False, sandbox_listen=f'"{prefix}.1"')),
+                 second_brain_sandbox(listen=f'"{prefix}.1"')),
                 ("secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-                 second_brain_both(caps=False, sandbox_clients=f'[ "{prefix}.0/24" ]')),
+                 second_brain_sandbox(clients=f'[ "{prefix}.0/24" ]')),
                 ("secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-                 second_brain_both(caps=False, sandbox_ipv6=f'"{ipv6}::/64"')),
+                 second_brain_sandbox(ipv6=f'"{ipv6}::/64"')),
             ]
-        # Service vs sandbox colliding with each other, and network name collision.
+        # Service vs sandbox colliding with each other, and network name collisions.
         collision_cases += [
             ("secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_both(caps=False, sandbox_listen='"192.168.133.1"')),
+             second_brain_sandbox(listen='"192.168.133.1"')),
             ("secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_both(caps=False, sandbox_clients='[ "192.168.133.0/24" ]')),
+             second_brain_sandbox(clients='[ "192.168.133.0/24" ]')),
             ("secondBrainSandboxNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_both(caps=False, sandbox_ipv6='"fd9b:1234:5678:133::/64"')),
+             second_brain_sandbox(ipv6=f'"{SECOND_BRAIN_SERVICE_IPV6}"')),
+            ("secondBrainServiceNetwork's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
+             second_brain_service(ipv6=f'"{SECOND_BRAIN_SANDBOX_IPV6}"')),
             ("must differ from proxy.network and each other",
-             second_brain_both(caps=False, sandbox_network='"pi-durable-second-brain-service"')),
+             '{ secondBrainSandboxNetwork.network = lib.mkForce "pi-durable-second-brain-service"; }'),
             ("must differ from proxy.network and each other",
-             second_brain_service(network='"pi-durable-sgg"')),
+             '{ secondBrainServiceNetwork.network = lib.mkForce "pi-durable-sgg"; }'),
         ]
-        # Forbidden ports & sandbox allowlist refusals.
+        # Forbidden ports (both with capability passes enabled and disabled) & sandbox allowlist refusals.
         port_and_domain_cases = [
             ("secondBrainServiceNetwork passes modelProxy.port, forgeBroker.port, portForwarderPorts and enabled capability proxy ports",
-             second_brain_service(extra=f"secondBrainServiceNetwork.portForwarderPorts = [ 8896 {p} ];"))
+             f"{{ secondBrainServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 {p} ]; }}")
             for p in (8896, 8888, 8889, 8892, 8893, 8894, 8899, 8900, 8901, 8902, 8903, 8904, 8790)
         ] + [
+            ("secondBrainServiceNetwork passes modelProxy.port, forgeBroker.port, portForwarderPorts and enabled capability proxy ports",
+             f"{{ {NO_SECOND_BRAIN_CAPABILITIES} secondBrainServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 {p} ]; }}")
+            for p in (8901, 8902, 8903, 8904)
+        ] + [
             ("secondBrainSandboxNetwork.sandboxProxy.port and forgeBroker.port must differ",
-             second_brain_both(caps=True, sandbox_extra=f"sandboxProxy.port = {p};"))
+             f"{{ secondBrainSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}")
             for p in (8894, 8892, 8893, 8896, 8899, 8900, 8901, 8902, 8903, 8904, 8790)
         ] + [
             ("secondBrainSandboxNetwork.sandboxProxy.allowedDomains must hold no GitHub host",
-             second_brain_both(caps=False, sandbox_extra=f'sandboxProxy.allowedDomains = [ "registry.npmjs.org" "{d}" ];'))
+             f'{{ secondBrainSandboxNetwork.sandboxProxy.allowedDomains = lib.mkForce [ "registry.npmjs.org" "{d}" ]; }}')
             for d in ("github.com", "api.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com")
         ] + [
             ("secondBrainSandboxNetwork.sandboxProxy.allowedDomains takes exact lowercase hostnames",
-             second_brain_both(caps=False, sandbox_extra=f'sandboxProxy.allowedDomains = [ "{d}" ];'))
+             f'{{ secondBrainSandboxNetwork.sandboxProxy.allowedDomains = lib.mkForce [ "{d}" ]; }}')
             for d in ("*.npmjs.org", "Registry.npmjs.org")
         ]
 
@@ -4109,19 +4257,19 @@ class SecondBrainNetworks(unittest.TestCase):
                 self.assertTrue(any(expected in m for m in failed), failed)
 
     def test_addresses_take_the_sandbox_proxys_cases(self):
-        move_svc = moved_to("192.168.133", "fd9b:1234:5678:133")
-        move_sbx = moved_to("192.168.134", "fd9b:1234:5678:134")
+        move_svc = moved_to("192.168.133", SECOND_BRAIN_SERVICE_IPV6.split("::")[0])
+        move_sbx = moved_to("192.168.134", SECOND_BRAIN_SANDBOX_IPV6.split("::")[0])
         for field, accepted, refused in (
             ("secondBrainServiceNetwork.listenAddress", [second_brain_service()], [second_brain_service(listen=move_svc(v)) for v in LISTEN_REFUSED]),
             ("secondBrainServiceNetwork.allowedClients", [second_brain_service(clients=move_svc(v)) for v in CLIENTS_ACCEPTED],
              [second_brain_service(clients=move_svc(v)) for v in CLIENTS_REFUSED]),
             ("secondBrainServiceNetwork.ipv6Subnet", [second_brain_service(ipv6=move_svc(v)) for v in IPV6_ACCEPTED],
              [second_brain_service(ipv6=move_svc(v)) for v in IPV6_REFUSED]),
-            ("secondBrainSandboxNetwork.listenAddress", [second_brain_both(caps=False)], [second_brain_both(caps=False, sandbox_listen=move_sbx(v)) for v in LISTEN_REFUSED]),
-            ("secondBrainSandboxNetwork.allowedClients", [second_brain_both(caps=False, sandbox_clients=move_sbx(v)) for v in CLIENTS_ACCEPTED],
-             [second_brain_both(caps=False, sandbox_clients=move_sbx(v)) for v in CLIENTS_REFUSED]),
-            ("secondBrainSandboxNetwork.ipv6Subnet", [second_brain_both(caps=False, sandbox_ipv6=move_sbx(v)) for v in IPV6_ACCEPTED],
-             [second_brain_both(caps=False, sandbox_ipv6=move_sbx(v)) for v in IPV6_REFUSED]),
+            ("secondBrainSandboxNetwork.listenAddress", [second_brain_sandbox()], [second_brain_sandbox(listen=move_sbx(v)) for v in LISTEN_REFUSED]),
+            ("secondBrainSandboxNetwork.allowedClients", [second_brain_sandbox(clients=move_sbx(v)) for v in CLIENTS_ACCEPTED],
+             [second_brain_sandbox(clients=move_sbx(v)) for v in CLIENTS_REFUSED]),
+            ("secondBrainSandboxNetwork.ipv6Subnet", [second_brain_sandbox(ipv6=move_sbx(v)) for v in IPV6_ACCEPTED],
+             [second_brain_sandbox(ipv6=move_sbx(v)) for v in IPV6_REFUSED]),
         ):
             results = failures(*accepted, *refused)
             for settings, failed in zip(accepted, results):
@@ -4140,14 +4288,9 @@ class SecondBrainSandboxProxyAllowlist(unittest.TestCase):
 
     def proxy_settings(self):
         return (
-            second_brain_both(
-                caps=False,
-                sandbox_listen='"127.0.0.1"',
-                sandbox_clients='[ "127.0.0.1" ]',
-                sandbox_extra=f'sandboxProxy = {{ port = {self.port}; allowedDomains = [ "localhost" "registry.npmjs.org" ]; }};',
-            ),
-            f"{SECOND_BRAIN_SANDBOX_PROXY}.ProgramArguments",
-        )
+            '{ secondBrainSandboxNetwork = { listenAddress = lib.mkForce "127.0.0.1"; allowedClients = lib.mkForce [ "127.0.0.1" ]; '
+            'sandboxProxy = { port = lib.mkForce %d; allowedDomains = lib.mkForce [ "localhost" "registry.npmjs.org" ]; }; }; }' % self.port
+        ), f"{SECOND_BRAIN_SANDBOX_PROXY}.ProgramArguments"
 
     def test_allowlisted_host_is_proxied(self):
         port = self.upstream.server_address[1]
@@ -4164,49 +4307,60 @@ class SecondBrainSandboxProxyAllowlist(unittest.TestCase):
 
 
 class SggServiceCapabilityProxies(unittest.TestCase):
-    """Optional Mail (8902) and Calendar (8904) capability proxy passes on SGG's service network."""
+    """Mail (8902) and Calendar (8904) capability proxy passes on SGG's service network."""
 
-    MAIL_RULE = "pass in quick inet proto tcp from { 192.168.131.0/24 } to 192.168.131.1 port 8902 flags S/SA keep state\n"
-    CALENDAR_RULE = "pass in quick inet proto tcp from { 192.168.131.0/24 } to 192.168.131.1 port 8904 flags S/SA keep state\n"
+    MAIL_RULE = SGG_SERVICE_MAIL_PF_RULE
+    CALENDAR_RULE = SGG_SERVICE_CALENDAR_PF_RULE
 
-    def test_off_by_default_leaving_studios_sgg_service_anchor_byte_identical(self):
+    def test_commissioned_on_studio_and_off_by_default_in_module(self):
+        self.assertEqual(
+            {"mailProxy": True, "calendarProxy": True},
+            studio("{ }", "{ inherit (config.services.pi-durable.sggServiceNetwork) mailProxy calendarProxy; }"),
+        )
         self.assertEqual(
             {"mailProxy": False, "calendarProxy": False},
-            studio("{ }", "{ inherit (config.services.pi-durable.sggServiceNetwork) mailProxy calendarProxy; }"),
+            studio("{ }", f'let o = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio.options.services.pi-durable.sggServiceNetwork; in {{ mailProxy = o.mailProxy.default; calendarProxy = o.calendarProxy.default; }}'),
         )
         rules = studio("{ }", f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
         self.assertEqual(SGG_SERVICE_PF_RULES, rules)
-        for port in ("8901", "8902", "8903", "8904"):
+        # Search and Reminders are never passed on SGG even though enabled globally on Studio.
+        for port in ("8901", "8903"):
             self.assertNotIn(f"port {port} ", rules)
+        # Forcing both off restores the base SGG service anchor byte-identically.
+        off = f"{{ {NO_SGG_CAPABILITIES} }}"
+        self.assertEqual([], studio(off, SUMMARY)["failed"])
+        base_rules = studio(off, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
+        self.assertEqual(SGG_SERVICE_BASE_PF_RULES, base_rules)
+        for port in ("8901", "8902", "8903", "8904"):
+            self.assertNotIn(f"port {port} ", base_rules)
         # SGG exposes no searchProxy or remindersProxy toggles.
         attrs = studio("{ }", "builtins.attrNames config.services.pi-durable.sggServiceNetwork")
         self.assertNotIn("searchProxy", attrs)
         self.assertNotIn("remindersProxy", attrs)
 
     def test_passes_mail_and_calendar_when_enabled_and_parses_with_pfctl(self):
-        mail_only = "{ mailProxy.enable = true; sggServiceNetwork.mailProxy = true; }"
-        cal_only = "{ calendarProxy.enable = true; sggServiceNetwork.calendarProxy = true; }"
-        both = "{ mailProxy.enable = true; calendarProxy.enable = true; sggServiceNetwork.mailProxy = true; sggServiceNetwork.calendarProxy = true; }"
+        mail_only = "{ sggServiceNetwork.calendarProxy = lib.mkForce false; }"
+        cal_only = "{ sggServiceNetwork.mailProxy = lib.mkForce false; }"
+        both = "{ }"
         self.assertEqual([], studio(mail_only, SUMMARY)["failed"])
         self.assertEqual([], studio(cal_only, SUMMARY)["failed"])
         self.assertEqual([], studio(both, SUMMARY)["failed"])
 
         block_line = "block return in quick on ! lo0 inet from { 192.168.131.0/24 } to any\n"
         self.assertEqual(
-            SGG_SERVICE_PF_RULES.replace(block_line, self.MAIL_RULE + block_line),
+            SGG_SERVICE_BASE_PF_RULES.replace(block_line, self.MAIL_RULE + block_line),
             studio(mail_only, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}"),
         )
         self.assertEqual(
-            SGG_SERVICE_PF_RULES.replace(block_line, self.CALENDAR_RULE + block_line),
+            SGG_SERVICE_BASE_PF_RULES.replace(block_line, self.CALENDAR_RULE + block_line),
             studio(cal_only, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}"),
         )
         self.assertEqual(
-            SGG_SERVICE_PF_RULES.replace(block_line, self.MAIL_RULE + self.CALENDAR_RULE + block_line),
+            SGG_SERVICE_BASE_PF_RULES.replace(block_line, self.MAIL_RULE + self.CALENDAR_RULE + block_line),
             studio(both, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}"),
         )
         # Search and Reminders are never passed on SGG even when enabled globally.
-        all_four = ALL_CAPABILITY_PROXIES[:-1] + " sggServiceNetwork.mailProxy = true; sggServiceNetwork.calendarProxy = true; }"
-        rules_all = studio(all_four, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
+        rules_all = studio(both, f"builtins.readFile {SGG_SERVICE_PF_RULES_FILE}")
         self.assertNotIn("port 8901 ", rules_all)
         self.assertNotIn("port 8903 ", rules_all)
 
@@ -4223,13 +4377,13 @@ class SggServiceCapabilityProxies(unittest.TestCase):
     def test_refuses_when_corresponding_proxy_disabled_or_search_reminders_smuggled_in(self):
         cases = [
             ("services.pi-durable.sggServiceNetwork.mailProxy requires services.pi-durable.mailProxy.enable and sggServiceNetwork.enable",
-             "{ sggServiceNetwork.mailProxy = true; }"),
+             "{ mailProxy.enable = lib.mkForce false; }"),
             ("services.pi-durable.sggServiceNetwork.mailProxy requires services.pi-durable.mailProxy.enable and sggServiceNetwork.enable",
-             "{ mailProxy.enable = true; sggServiceNetwork.enable = lib.mkForce false; sggServiceNetwork.mailProxy = true; }"),
+             "{ sggServiceNetwork.enable = lib.mkForce false; sggServiceNetwork.calendarProxy = lib.mkForce false; }"),
             ("services.pi-durable.sggServiceNetwork.calendarProxy requires services.pi-durable.calendarProxy.enable and sggServiceNetwork.enable",
-             "{ sggServiceNetwork.calendarProxy = true; }"),
+             "{ calendarProxy.enable = lib.mkForce false; }"),
             ("services.pi-durable.sggServiceNetwork.calendarProxy requires services.pi-durable.calendarProxy.enable and sggServiceNetwork.enable",
-             "{ calendarProxy.enable = true; sggServiceNetwork.enable = lib.mkForce false; sggServiceNetwork.calendarProxy = true; }"),
+             "{ sggServiceNetwork.enable = lib.mkForce false; sggServiceNetwork.mailProxy = lib.mkForce false; }"),
             ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
              "{ sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8901 ]; }"),
             ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
@@ -4238,6 +4392,10 @@ class SggServiceCapabilityProxies(unittest.TestCase):
              "{ sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8902 ]; }"),
             ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
              "{ sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8904 ]; }"),
+            ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
+             f"{{ {NO_SGG_CAPABILITIES} sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8902 ]; }}"),
+            ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
+             f"{{ {NO_SGG_CAPABILITIES} sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8904 ]; }}"),
         ]
         results = failures(*(settings for _, settings in cases))
         for (expected, settings), failed in zip(cases, results):
@@ -4248,9 +4406,11 @@ class SggServiceCapabilityProxies(unittest.TestCase):
 class CrossNetworkPortAndAddressInvariants(unittest.TestCase):
     """Symmetric cross-network IP/subnet uniqueness and unconditional forbidden-port refusals across all 7 VM networks."""
 
-    def test_refuses_smuggling_disabled_capability_proxy_github_and_page_ports_across_vm_networks(self):
-        # All four capability proxies remain disabled on Studio; every unrelated VM network still refuses their ports
-        # (8901-8904), GitHub service/read listeners (8899, 8900), and page ports (8790-8792).
+    def test_refuses_smuggling_capability_proxy_github_and_page_ports_across_vm_networks(self):
+        # Every unrelated VM network refuses capability proxy ports (8901-8904),
+        # GitHub service/read listeners (8899, 8900), and page ports (8790-8792) —
+        # both as commissioned on Studio and even when all four capability proxies are disabled.
+        caps_off = f"{NO_CAPABILITY_PROXIES} {NO_SGG_CAPABILITIES} {NO_SECOND_BRAIN_CAPABILITIES}"
         cases = (
             [
                 ("services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway",
@@ -4258,14 +4418,29 @@ class CrossNetworkPortAndAddressInvariants(unittest.TestCase):
                 for p in (8901, 8902, 8903, 8904, 8899, 8900, 8790, 8791, 8792)
             ]
             + [
+                ("services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway",
+                 f"{{ {caps_off} planning.workspaceRelayPorts = lib.mkForce [ 8896 {p} ]; }}")
+                for p in (8901, 8902, 8903, 8904)
+            ]
+            + [
                 ("services.pi-durable.planningSandbox.sandboxProxy.port must differ",
                  f"{{ planningSandbox.sandboxProxy.port = lib.mkForce {p}; }}")
                 for p in (8901, 8902, 8903, 8904, 8893, 8899, 8900, 8790, 8791, 8792)
             ]
             + [
+                ("services.pi-durable.planningSandbox.sandboxProxy.port must differ",
+                 f"{{ {caps_off} planningSandbox.sandboxProxy.port = lib.mkForce {p}; }}")
+                for p in (8901, 8902, 8903, 8904)
+            ]
+            + [
                 ("must differ from each other and from modelProxy.port",
                  f"{{ sggSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}")
                 for p in (8901, 8902, 8903, 8904, 8790, 8791, 8792)
+            ]
+            + [
+                ("must differ from each other and from modelProxy.port",
+                 f"{{ {caps_off} sggSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}")
+                for p in (8901, 8902, 8903, 8904)
             ]
             + [
                 ("must differ from each other and from modelProxy.port",
@@ -4279,9 +4454,19 @@ class CrossNetworkPortAndAddressInvariants(unittest.TestCase):
             ]
             + [
                 ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
+                 f"{{ {caps_off} sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 {p} ]; }}")
+                for p in (8901, 8902, 8903, 8904)
+            ]
+            + [
+                ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
                  "{ sggSandboxNetwork.sandboxProxy.port = lib.mkForce 9888; sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 9888 ]; }"),
                 ("services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once",
                  "{ sggSandboxNetwork.replayProxy.port = lib.mkForce 9889; sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 9889 ]; }"),
+            ]
+            + [
+                ("secondBrainSandboxNetwork.sandboxProxy.port and forgeBroker.port must differ",
+                 f"{{ {caps_off} secondBrainSandboxNetwork.sandboxProxy.port = lib.mkForce {p}; }}")
+                for p in (8901, 8902, 8903, 8904)
             ]
         )
         results = failures(*(settings for _, settings in cases))
@@ -4297,21 +4482,21 @@ class CrossNetworkPortAndAddressInvariants(unittest.TestCase):
             ("services.pi-durable.proxy's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
              '{ proxy.allowedClients = lib.mkForce [ "192.168.131.0/24" ]; }'),
             ("services.pi-durable.proxy's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_service(caps=False, extra='proxy.ipv6Subnet = lib.mkForce "fd9b:1234:5678:133::/64";')),
+             f'{{ proxy.ipv6Subnet = lib.mkForce "{SECOND_BRAIN_SERVICE_IPV6}"; }}'),
             # planning colliding with sggServiceNetwork and secondBrainServiceNetwork
             ("services.pi-durable.planning's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
              '{ planning.listenAddress = lib.mkForce "192.168.131.1"; }'),
             ("services.pi-durable.planning's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_service(caps=False, extra='planning.allowedClients = lib.mkForce [ "192.168.133.0/24" ];')),
+             '{ planning.allowedClients = lib.mkForce [ "192.168.133.0/24" ]; }'),
             ("services.pi-durable.planning's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_both(caps=False, extra='planning.ipv6Subnet = lib.mkForce "fd9b:1234:5678:134::/64";')),
+             f'{{ planning.ipv6Subnet = lib.mkForce "{SECOND_BRAIN_SANDBOX_IPV6}"; }}'),
             # planningSandbox colliding with sggSandboxNetwork and secondBrainSandboxNetwork
             ("services.pi-durable.planningSandbox's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
              '{ planningSandbox.listenAddress = lib.mkForce "192.168.132.1"; }'),
             ("services.pi-durable.planningSandbox's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_both(caps=False, extra='planningSandbox.allowedClients = lib.mkForce [ "192.168.134.0/24" ];')),
+             '{ planningSandbox.allowedClients = lib.mkForce [ "192.168.134.0/24" ]; }'),
             ("services.pi-durable.planningSandbox's listenAddress, allowedClients and ipv6Subnet must never equal another VM network's",
-             second_brain_both(caps=False, extra='planningSandbox.ipv6Subnet = lib.mkForce "fd9b:1234:5678:134::/64";')),
+             f'{{ planningSandbox.ipv6Subnet = lib.mkForce "{SECOND_BRAIN_SANDBOX_IPV6}"; }}'),
         ]
         results = failures(*(settings for _, settings in cases))
         for (expected, settings), failed in zip(cases, results):
