@@ -18,6 +18,7 @@
       # Common Homebrew taps
       taps = [
         "anomalyco/tap"
+        "xiaolai/tap"
       ];
 
       # Darwin-only packages (no NixOS equivalent)
@@ -31,6 +32,7 @@
         "calendr" # Next meeting + countdown in the menu bar — github.com/pakerwreah/Calendr
         "font-meslo-lg-nerd-font"
         "obsidian"
+        "xiaolai/tap/vmark" # Local-first Markdown & plain-text workspace — github.com/xiaolai/vmark
         "yaak"
       ];
     };
