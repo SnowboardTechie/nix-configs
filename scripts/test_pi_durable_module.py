@@ -148,7 +148,7 @@ SECOND_BRAIN_SERVICE_BASE_PF_RULES = (
 SECOND_BRAIN_SERVICE_PF_RULES = (
     "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
     + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
-              for p in (8892, 8894, 8896, 8903, 8904)) +
+              for p in (8892, 8894, 8896, 8901, 8903, 8904)) +
     "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
     f"block return in quick on ! lo0 inet6 from {SECOND_BRAIN_SERVICE_IPV6} to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
@@ -217,7 +217,7 @@ SUMMARY = f"""{{
     + config.system.activationScripts.postActivation.text;
   failed = {FAILED};
 }}"""
-# Studio's pi-durable agents, every one (Search & Mail proxies off on Studio, 2026-12-08). Planning's VMs and its page's port forwarder are the VM supervisor's.
+# Studio's pi-durable agents, every one (keyless Search proxy on, Mail proxy off on Studio, 2026-12-08). Planning's VMs and its page's port forwarder are the VM supervisor's.
 STUDIO_AGENTS = sorted([
     "pi-durable-calendar-proxy", "pi-durable-forge-broker", "pi-durable-github-proxy",
     "pi-durable-model-proxy", "pi-durable-net-anchor-pi-durable-planning",
@@ -225,7 +225,7 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
     "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
     "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
-    "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-sandbox-proxy",
+    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-sandbox-proxy",
     "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
 ])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
@@ -323,11 +323,11 @@ class StudioAsCommissioned(unittest.TestCase):
         )
         for agent in (
             "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy",
-            "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
+            "pi-durable-search-proxy", "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
             "pi-durable-second-brain-sandbox-proxy",
         ):
             self.assertIn(agent, s["agents"])
-        for off_agent in ("pi-durable-search-proxy", "pi-durable-mail-proxy"):
+        for off_agent in ("pi-durable-mail-proxy",):
             self.assertNotIn(off_agent, s["agents"])
         self.assertIn(f"/sbin/pfctl {SGG_SERVICE_PF_ANCHOR} ", s["activation"])
         self.assertIn(f"/sbin/pfctl {SGG_SANDBOX_PF_ANCHOR} ", s["activation"])
@@ -3675,7 +3675,7 @@ class HostAgent(unittest.TestCase):
     PROBE = 'config.services.monitoring.blackbox.contentProbes."SGG pre-review"'
     LINKS = "map (l: { inherit (l) title url; }) config.services.dashy.piDurableLinks"
     HOST_PROXIES = ("pi-durable-model-proxy", "pi-durable-github-proxy", "pi-durable-forge-broker", "pi-durable-supervisor",
-                    "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
+                    "pi-durable-search-proxy", "pi-durable-reminders-proxy", "pi-durable-calendar-proxy",
                     "pi-durable-proxy", "pi-durable-replay-proxy", "pi-durable-sgg-sandbox-proxy",
                     "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-second-brain-sandbox-proxy",
                     "pi-durable-net-anchor-pi-durable-sgg", "pi-durable-net-anchor-pi-durable-second-brain-service",
@@ -3811,7 +3811,7 @@ class CapabilityProxies(unittest.TestCase):
         s_on = studio(on_settings, SUMMARY)
         self.assertEqual([], s_on["failed"])
         for opt, agent, studio_enabled in (
-            ("searchProxy", "pi-durable-search-proxy", False),
+            ("searchProxy", "pi-durable-search-proxy", True),
             ("mailProxy", "pi-durable-mail-proxy", False),
             ("remindersProxy", "pi-durable-reminders-proxy", True),
             ("calendarProxy", "pi-durable-calendar-proxy", True),
@@ -4005,7 +4005,7 @@ class SecondBrainNetworks(unittest.TestCase):
                 "allowedClients": ["192.168.133.0/24"],
                 "ipv6Subnet": SECOND_BRAIN_SERVICE_IPV6,
                 "portForwarderPorts": [8896],
-                "searchProxy": False,
+                "searchProxy": True,
                 "mailProxy": False,
                 "remindersProxy": True,
                 "calendarProxy": True,
@@ -4077,7 +4077,7 @@ class SecondBrainNetworks(unittest.TestCase):
         all_caps = f"{{ {ALL_CAPABILITY_PROXIES} {ALL_SECOND_BRAIN_CAPABILITIES} }}"
         for label, settings, expected_svc in (
             ("without capability proxies", base, SECOND_BRAIN_SERVICE_BASE_PF_RULES),
-            ("with Studio EventKit proxies and sandbox", full, SECOND_BRAIN_SERVICE_PF_RULES),
+            ("with Studio Search/EventKit proxies and sandbox", full, SECOND_BRAIN_SERVICE_PF_RULES),
             ("with all four capability proxies and sandbox", all_caps, SECOND_BRAIN_SERVICE_ALL_CAPS_PF_RULES),
         ):
             with self.subTest(label):
@@ -4092,8 +4092,8 @@ class SecondBrainNetworks(unittest.TestCase):
                     for cap_port in ("8901", "8902", "8903", "8904"):
                         self.assertNotIn(f"port {cap_port} ", rules)
                 elif label.startswith("with Studio"):
-                    for off_port in ("8901", "8902"):
-                        self.assertNotIn(f"port {off_port} ", rules)
+                    self.assertIn("port 8901 ", rules)
+                    self.assertNotIn("port 8902 ", rules)
 
         # Sandbox anchor passes ONLY 8888 and 8894 (never model, GitHub, capability proxies or port forwarder).
         sandbox_rules = studio(full, f"builtins.readFile {SECOND_BRAIN_SANDBOX_PF_RULES_FILE}")
@@ -4105,7 +4105,7 @@ class SecondBrainNetworks(unittest.TestCase):
         for name, rules_expr, subnet, gateway, ipv6, ports in (
             ("pi-durable-second-brain-service.pf", SECOND_BRAIN_SERVICE_PF_RULES_FILE,
              "192.168.133.0/24", "192.168.133.1", SECOND_BRAIN_SERVICE_IPV6,
-             (8892, 8894, 8896, 8903, 8904)),
+             (8892, 8894, 8896, 8901, 8903, 8904)),
             ("pi-durable-second-brain-sandbox.pf", SECOND_BRAIN_SANDBOX_PF_RULES_FILE,
              "192.168.134.0/24", "192.168.134.1", SECOND_BRAIN_SANDBOX_IPV6,
              (8888, 8894)),

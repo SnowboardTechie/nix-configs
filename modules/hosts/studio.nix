@@ -328,13 +328,13 @@
       # gateways). It exits 1 until the file exists; launchd retries.
       forgeBroker.enable = true;
       # Capability host proxies (durable-pi-workspace#495, #496, #555): Search
-      # (8901) and Mail (8902) on Nix's Node, and Reminders (8903) and Calendar
-      # (8904) as signed Swift binaries started directly by launchd
+      # (8901, keyless `exa-mcp` for `second-brain`, zero new secrets) and Mail
+      # (8902) on Nix's Node, and Reminders (8903) and Calendar (8904) as signed
+      # Swift binaries started directly by launchd
       # (~/.local/bin/reminders-proxy and ~/.local/bin/calendar-proxy) so macOS
-      # TCC binds each EventKit grant to its binary path. Search and Mail
-      # proxies stay disabled by default on Studio to minimize secrets (no new
-      # search API key or IMAP app password).
-      searchProxy.enable = false;
+      # TCC binds each EventKit grant to its binary path. Mail proxy stays
+      # disabled on Studio to minimize secrets (no IMAP app password).
+      searchProxy.enable = true;
       mailProxy.enable = false;
       remindersProxy.enable = true;
       calendarProxy.enable = true;
@@ -421,9 +421,9 @@
       # pi-durable-second-brain-service` (made 2026-12-06), for
       # `pi-second-brain-vm`. Its anchor VM comes sixth. pf passes it to the
       # model proxy (8892), the Forgejo proxy (8894), the SSH port forwarder
-      # for `pi-second-brain-work` (8896), and the active EventKit capability
-      # host proxies (Reminders 8903, Calendar 8904), and nothing else (Search
-      # 8901 and Mail 8902 stay off to minimize secrets; never a sandbox proxy,
+      # for `pi-second-brain-work` (8896), and the active capability host
+      # proxies (keyless Search 8901, Reminders 8903, Calendar 8904), and nothing
+      # else (Mail 8902 stays off to minimize secrets; never a sandbox proxy,
       # replay proxy or GitHub proxy).
       secondBrainServiceNetwork = {
         enable = true;
@@ -432,7 +432,7 @@
         allowedClients = [ "192.168.133.0/24" ];
         ipv6Subnet = "fd4a:c330:c4cd:c1c::/64";
         portForwarderPorts = [ 8896 ];
-        searchProxy = false;
+        searchProxy = true;
         mailProxy = false;
         remindersProxy = true;
         calendarProxy = true;
