@@ -89,14 +89,12 @@
     services.hermes = {
       enable = true;
       secureHome = true;
-      gateway.enable = true;
-      # Desktop attaches to this gateway (`hermes gateway ensure`) for Bot Mode.
-      desktop.enable = true;
+      # Bryan's Hermes is retired after second-brain (Bob-only) went live
+      # (durable-pi-workspace#421, 2026-12-08); headlessInstances.traci remains.
+      gateway.enable = false;
+      desktop.enable = false;
       autoUpdate = {
-        # The guarded updater follows this install's channel and preserves only
-        # the reviewed classic /status and #170 matrix-send patches; unrelated
-        # drift still refuses.
-        enable = true;
+        enable = false;
         calendar = { Hour = 4; Minute = 0; };
         # Automated Matrix notifications retired in durable-pi-workspace#645.
         notifications = {
@@ -106,11 +104,11 @@
         };
       };
       dashboard = {
-        enable = true;
+        enable = false;
         host = "100.121.238.48";
         port = 9119;
         tailscale = {
-          enable = true;
+          enable = false;
           httpsPort = 443;
           proxyPort = 9122;
         };
@@ -185,14 +183,10 @@
       destDir = "/Users/bryan/NAS/Bryan/Backups/pi-bots";
     };
 
-    # Nightly copy of Bryan's Hermes state (state.db, memories, cron jobs, skills,
-    # redacted config) to his NAS share, an hour before the 04:00 Hermes update.
-    # Kept until Hermes's final archive is taken; the bot service's backup above
-    # replaces it. An unmounted share fails the run cleanly (recorded in
-    # last-run.json) instead of writing to the local disk; automated Matrix
-    # notifications were retired in durable-pi-workspace#645.
+    # Nightly copy of Bryan's Hermes state (disabled with Bryan's Hermes
+    # retirement on 2026-12-08, durable-pi-workspace#421).
     services.hermes-nas-backup = {
-      enable = true;
+      enable = false;
       mountPoint = "/Users/bryan/NAS/Bryan";
       destDir = "/Users/bryan/NAS/Bryan/Backups/hermes";
       keep = 7;

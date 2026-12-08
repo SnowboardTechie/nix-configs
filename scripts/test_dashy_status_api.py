@@ -381,11 +381,12 @@ class StudioWiringTest(unittest.TestCase):
         # tiles were retired for Rex while their Prometheus content probes
         # remain active).
         self.assertEqual(
-            {"Hermes Dashboard", "Open WebUI", "Grafana", "Artifact Shelf", "Pi Bots Voice",
+            {"Open WebUI", "Grafana", "Artifact Shelf", "Pi Bots Voice",
              "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama",
              "Syncthing"},
             set(dotted.values()),
         )
+        self.assertEqual(self.conf["tiles"]["Hermes"], {"statusCheck": "false"})
         self.assertIn("SGG pre-review", self.studio["probes"])
         self.assertNotIn("SGG pre-review", self.conf["tiles"])
         self.assertIn("Claude usage", self.studio["probes"])

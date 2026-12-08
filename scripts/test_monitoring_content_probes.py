@@ -38,8 +38,6 @@ STUDIO_PROBES = {
                      "pi_durable_sampler_readings_total{workspace=\"sgg\"} 7\n"),
     # Added for Studio Home's dots (N10.3), with the Hermes watchdog's checks.
     # Through Tailscale Serve and the tunnel, the addresses people open.
-    "Hermes Dashboard": ("https://bryans-mac-studio.tail5ba690.ts.net/api/status",
-                         '{"version":"0.23.1","auth_required":true,"gateway_running":true}'),
     "Hermes traci": ("http://127.0.0.1:9120/api/status",
                      '{"version":"0.23.6","gateway_state":"running","overall":"ok"}'),
     "Open WebUI": ("https://ai.thompson.codes/health", '{"status":true}'),
@@ -70,7 +68,6 @@ WRONG_BODIES = {
     # The name before the rename to the glossary's words (2026-11-17) alone.
     "SGG pre-review, old name only": "# TYPE sgg_intake_cycles_total counter\nsgg_intake_cycles_total 42\n",
     "Claude usage": "# HELP pi_durable_sampler_readings_total x\n",
-    "Hermes Dashboard": '{"auth_required":false}',
     "Hermes traci": '{"overall":"degraded","gateway_platforms":{"matrix":{"state":"fatal"}}}',
     "Open WebUI": '{"status":false}',
     "Grafana": '{"database": "failing"}',
@@ -172,22 +169,22 @@ class Wiring(unittest.TestCase):
             ("{ services.ollama.enable = lib.mkForce false; }", "Ollama"),
             ("{ services.open-webui.enable = lib.mkForce false; }", "Open WebUI"),
             ("{ services.syncthing.enable = lib.mkForce false; }", "Syncthing"),
-            ("{ services.hermes.dashboard.enable = lib.mkForce false; }", "Hermes Dashboard"),
             ("{ services.hermes.headlessInstances.traci.gateway.enable = lib.mkForce false; }", "Hermes traci"),
             ("{ services.monitoring.alertEmail = lib.mkForce null; services.monitoring.alertWebhook = lib.mkForce null; }",
              "Alertmanager"),
         ):
             with self.subTest(disabled=gone):
                 self.assertEqual(sorted(set(STUDIO_PROBES) - {gone}), studio(names, extra))
-        # Dashy is retired on Studio (#642), but re-enabling it adds its probe back.
+        # Dashy (#642) and Bryan's Hermes Dashboard (#421) are retired on Studio, but re-enabling adds their probes back.
         self.assertEqual(sorted(set(STUDIO_PROBES) | {"Dashy"}), studio(names, "{ services.dashy.enable = lib.mkForce true; }"))
+        self.assertEqual(sorted(set(STUDIO_PROBES) | {"Hermes Dashboard"}), studio(names, "{ services.hermes.dashboard.enable = lib.mkForce true; }"))
 
     def test_published_services_fall_back_to_their_listeners(self):
         urls = "builtins.mapAttrs (_: p: p.url) config.services.monitoring.blackbox.contentProbes"
         cases = (
-            ("{ services.hermes.dashboard.tailscale.enable = lib.mkForce false; }",
+            ("{ services.hermes.dashboard.enable = lib.mkForce true; services.hermes.dashboard.tailscale.enable = lib.mkForce false; }",
              "Hermes Dashboard", "http://100.121.238.48:9119/api/status"),
-            ("{ services.hermes.dashboard.tailscale.httpsPort = lib.mkForce 8443; }",
+            ("{ services.hermes.dashboard.enable = lib.mkForce true; services.hermes.dashboard.tailscale.enable = lib.mkForce true; services.hermes.dashboard.tailscale.httpsPort = lib.mkForce 8443; }",
              "Hermes Dashboard", "https://bryans-mac-studio.tail5ba690.ts.net:8443/api/status"),
             ("{ services.open-webui.publicUrl = lib.mkForce null; }",
              "Open WebUI", "http://127.0.0.1:8080/health"),

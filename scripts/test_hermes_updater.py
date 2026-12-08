@@ -62,19 +62,33 @@ MATRIX_NEW = ("gateway/matrix_send_forward.py", "tests/gateway/test_matrix_send_
 
 
 @cache
-def eval_json(option):
+def eval_json(option, extra="{ }"):
     result = subprocess.run(
-        ["nix", "eval", "--json", f".#{STUDIO}.{option}"], cwd=REPO,
-        check=True, capture_output=True, text=True,
+        [
+            "nix", "eval", "--json", "--impure", "--expr",
+            f'let studio = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio; '
+            f'inherit (studio) pkgs; inherit (pkgs) lib; '
+            f'config = (studio.extendModules {{ modules = [ ({extra}) ]; }}).config; '
+            f'in config.{option}',
+        ],
+        cwd=REPO, check=True, capture_output=True, text=True,
     )
     return json.loads(result.stdout)
 
 
 @cache
 def generated_updater():
-    subprocess.run(["nix", "build", "--no-link", ".#darwinConfigurations.studio.system"],
-                   cwd=REPO, check=True, capture_output=True)
-    [script] = eval_json("launchd.user.agents.hermes-updater.serviceConfig.ProgramArguments")
+    extra = "{ services.hermes.gateway.enable = lib.mkForce true; services.hermes.autoUpdate.enable = lib.mkForce true; }"
+    subprocess.run(
+        [
+            "nix", "build", "--no-link", "--impure", "--expr",
+            f'let studio = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio; '
+            f'inherit (studio) pkgs; inherit (pkgs) lib; '
+            f'in (studio.extendModules {{ modules = [ ({extra}) ]; }}).config.system.build.toplevel',
+        ],
+        cwd=REPO, check=True, capture_output=True,
+    )
+    [script] = eval_json("launchd.user.agents.hermes-updater.serviceConfig.ProgramArguments", extra)
     return Path(script).read_text()
 
 
@@ -584,18 +598,27 @@ class MatrixPatchPinTests(unittest.TestCase):
 
 
 class NixUpdaterTests(unittest.TestCase):
-    def test_primary_nightly_updater_is_enabled(self):
-        config = eval_json("launchd.user.agents.hermes-updater.serviceConfig")
+    def test_primary_bryan_hermes_and_backup_are_disabled_on_studio(self):
+        self.assertFalse(eval_json("services.hermes.gateway.enable"))
+        self.assertFalse(eval_json("services.hermes.dashboard.enable"))
+        self.assertFalse(eval_json("services.hermes.desktop.enable"))
+        self.assertFalse(eval_json("services.hermes.autoUpdate.enable"))
+        self.assertFalse(eval_json("services.hermes-nas-backup.enable"))
+        agents = eval_json("launchd.user.agents")
+        for retired in ("hermes-gateway", "hermes-dashboard", "hermes-dashboard-tailscale-proxy", "hermes-updater", "hermes-nas-backup"):
+            self.assertNotIn(retired, agents)
+
+    def test_primary_nightly_updater_schedule_when_enabled(self):
+        extra = "{ services.hermes.gateway.enable = lib.mkForce true; services.hermes.autoUpdate.enable = lib.mkForce true; }"
+        config = eval_json("launchd.user.agents.hermes-updater.serviceConfig", extra)
         self.assertEqual(config["Label"], "ai.hermes.update")
         calendar = {key: value for key, value in config["StartCalendarInterval"].items()
                     if value is not None}
         self.assertEqual(calendar, {"Hour": 4, "Minute": 0})
 
-    def test_primary_services_remain_enabled(self):
-        self.assertTrue(eval_json("services.hermes.gateway.enable"))
-        self.assertTrue(eval_json("services.hermes.dashboard.enable"))
-
     def test_headless_weekly_schedule_is_unchanged(self):
+        self.assertTrue(eval_json("services.hermes.enable"))
+        self.assertTrue(eval_json("services.hermes.headlessInstances.traci.gateway.enable"))
         config = eval_json("launchd.daemons.hermes-traci-updater.serviceConfig")
         calendar = {key: value for key, value in config["StartCalendarInterval"].items()
                     if value is not None}
@@ -607,7 +630,10 @@ class NixUpdaterTests(unittest.TestCase):
         self.assertFalse(eval_json("services.hermes.headlessInstances.traci.autoUpdate.notifications.enable"))
         self.assertFalse(eval_json("services.hermes-nas-backup.notifications.enable"))
         self.assertNotIn("notify()", generated_updater())
-        backup_env = eval_json("launchd.user.agents.hermes-nas-backup.serviceConfig.EnvironmentVariables")
+        backup_env = eval_json(
+            "launchd.user.agents.hermes-nas-backup.serviceConfig.EnvironmentVariables",
+            "{ services.hermes-nas-backup.enable = lib.mkForce true; }",
+        )
         self.assertNotIn("NOTIFY_TARGET", backup_env)
 
     def test_backup_gate_resolves_adjacent_modules_and_requires_snapshot(self):
