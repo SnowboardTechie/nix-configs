@@ -3060,6 +3060,8 @@
             EnvironmentVariables = {
               HOME = home;
               PATH = "/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+              # gws 0.22.5 deletes credentials.enc on Keychain-vs-file mismatch (see hermes.nix).
+              GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND = "file";
             };
             StartInterval = cfg.sggPrep.intervalSeconds;
             RunAtLoad = true;

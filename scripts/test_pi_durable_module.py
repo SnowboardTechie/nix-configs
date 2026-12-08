@@ -4574,6 +4574,7 @@ class SggPrep(unittest.TestCase):
             "/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
             agent["EnvironmentVariables"]["PATH"],
         )
+        self.assertEqual("file", agent["EnvironmentVariables"]["GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND"])
         self.assertEqual(900, agent["StartInterval"])
         self.assertTrue(agent["RunAtLoad"])
         self.assertEqual("/tmp/pi-durable-sgg-prep.log", agent["StandardOutPath"])
