@@ -58,6 +58,7 @@
       marksman
       nix-direnv
       nixd
+      pnpm # Pinned to nixpkgs pnpm (matches pi-durable-supervisor)
       ripgrep
       tea
       tree
@@ -102,6 +103,7 @@
       nixd
       nodejs
       pi-coding-agent
+      pnpm
       #pipx
       #poetry
       #python3 # (brew: python)
