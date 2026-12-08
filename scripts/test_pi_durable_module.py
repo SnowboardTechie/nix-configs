@@ -3152,18 +3152,21 @@ class Supervisor(unittest.TestCase):
             agent["ProgramArguments"],
         )
         # HOME and PATH only, no secret. PATH: the same Node (load-image.sh's
-        # bare `node`), then the full Node 24's bin for apply's build_commands
-        # (`npm ci`, `npm run build`), Determinate Nix, Apple's container, the
-        # system tools.
+        # bare `node`), then the full Node 24's bin (`npm`, `npx`) and pnpm for
+        # apply's build_commands (`pnpm install --frozen-lockfile` / `npm ci`,
+        # `run build`), Determinate Nix, Apple's container, the system tools.
         full = studio("{ }", "pkgs.nodejs_24.outPath")
         self.assertRegex(full, r"^/nix/store/[0-9a-z]{32}-nodejs-24\.[0-9.]+$")
+        pnpm = studio("{ }", "pkgs.pnpm.outPath")
+        self.assertRegex(pnpm, r"^/nix/store/[0-9a-z]{32}-pnpm-[0-9.]+$")
         self.assertEqual(
-            {"HOME": HOME, "PATH": f"{node.removesuffix('/node')}:{full}/bin:/nix/var/nix/profiles/default/bin:{SYSTEM_PATH}"},
+            {"HOME": HOME, "PATH": f"{node.removesuffix('/node')}:{full}/bin:{pnpm}/bin:/nix/var/nix/profiles/default/bin:{SYSTEM_PATH}"},
             agent["EnvironmentVariables"],
         )
         self.assertNotIn("homebrew", agent["EnvironmentVariables"]["PATH"])
         # A bare `node` is the slim Node's (the first entry); npm and npx are
-        # only in the full Node's bin, whose own node links to the same binary.
+        # only in the full Node's bin, whose own node links to the same binary,
+        # and pnpm is in pkgs.pnpm's bin.
         entries = agent["EnvironmentVariables"]["PATH"].split(":")
         self.assertEqual(node, entries[0] + "/node")
         if Path(full).exists():
@@ -3171,6 +3174,9 @@ class Supervisor(unittest.TestCase):
             for tool in ("npm", "npx"):
                 self.assertTrue((Path(full) / "bin" / tool).exists(), tool)
                 self.assertFalse((Path(node).parent / tool).exists(), tool)
+        if Path(pnpm).exists():
+            self.assertTrue((Path(pnpm) / "bin" / "pnpm").exists(), "pnpm")
+            self.assertFalse((Path(node).parent / "pnpm").exists(), "pnpm")
         self.assertIs(True, agent["RunAtLoad"])
         self.assertIs(True, agent["KeepAlive"])
         self.assertEqual("/tmp/pi-durable-supervisor.log", agent["StandardOutPath"])

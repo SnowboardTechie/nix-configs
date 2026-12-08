@@ -2777,17 +2777,19 @@
               # HOME for its config, state, grants and sockets. PATH: the same
               # Node first (nix/load-image.sh runs a bare `node` for its
               # Mac-binary check and digest read), then the full nodejs_24's
-              # bin for `npm` and `npx`, which the slim Node lacks: `apply`'s
-              # build_commands are `npm ci` and `npm run build` (its own `node`
-              # links to the same slim binary, so a bare `node` is that Mac
-              # Node 24 either way). Then Determinate Nix (`nix eval`, `nix
-              # build`), Apple's `container` (/usr/local/bin), then the system
-              # tools load-image.sh uses (bash, mktemp, dirname, rm, cat). No
+              # bin for `npm` and `npx`, which the slim Node lacks, plus
+              # `pnpm` for `apply`'s `build_commands` (`pnpm install
+              # --frozen-lockfile` / `npm ci` during transition and `pnpm run
+              # build` / `npm run build`; nodejs_24's `node` links to the same
+              # slim binary, so a bare `node` is that Mac Node 24 either way).
+              # Then Determinate Nix (`nix eval`, `nix build`), Apple's
+              # `container` (/usr/local/bin), then the system tools
+              # load-image.sh uses (bash, mktemp, dirname, rm, cat). No
               # Homebrew. No secret: placeholders reach `container` by its
               # environment, never this plist.
               EnvironmentVariables = {
                 HOME = home;
-                PATH = "${lib.makeBinPath [ pkgs.nodejs-slim_24 pkgs.nodejs_24 ]}:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+                PATH = "${lib.makeBinPath [ pkgs.nodejs-slim_24 pkgs.nodejs_24 pkgs.pnpm ]}:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
               };
               RunAtLoad = true;
               KeepAlive = true;
