@@ -1810,6 +1810,30 @@
             '';
           };
         };
+
+        sggPrep = {
+          enable = lib.mkEnableOption ''
+            the host-side SGG Meeting Prep collector (durable-pi-workspace#665):
+            runs every intervalSeconds on Studio to synthesize upcoming Agile6
+            calendar, Hex summary/chapter notes, SGG vault status, and read-only
+            GitHub activity into sgg-host/prep while keeping cache and drill-down
+            context isolated in privateDir'';
+          intervalSeconds = lib.mkOption {
+            type = lib.types.int;
+            default = 900;
+            description = "Launchd StartInterval (seconds) between host meeting_prep collection passes.";
+          };
+          prepDir = lib.mkOption {
+            type = lib.types.strMatching "/[^[:space:]]+";
+            default = "${home}/.local/state/pi-durable/sgg-host/prep";
+            description = "Host-to-VM read-only prep snapshot directory mounted into pi-sgg-vm.";
+          };
+          privateDir = lib.mkOption {
+            type = lib.types.strMatching "/[^[:space:]]+";
+            default = "${home}/.local/state/pi-durable/sgg-prep-host";
+            description = "Non-VM-mounted host directory for fingerprint cache and drill-down context markdown.";
+          };
+        };
       };
 
       config = lib.mkMerge [
@@ -3000,6 +3024,49 @@
             services.monitoring.extraAlertRules = goAlertRules;
           })
         ]))
+
+        (lib.mkIf (cfg.enable && cfg.sggPrep.enable) {
+          assertions = [
+            {
+              assertion = cfg.sggPrep.intervalSeconds >= 60;
+              message = "services.pi-durable.sggPrep.intervalSeconds must be at least 60 seconds";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.sggPrep.prepDir;
+              message = "services.pi-durable.sggPrep.prepDir must be a normalized absolute path without whitespace";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.sggPrep.privateDir;
+              message = "services.pi-durable.sggPrep.privateDir must be a normalized absolute path without whitespace";
+            }
+            {
+              assertion = cfg.sggPrep.privateDir != cfg.sggPrep.prepDir;
+              message = "services.pi-durable.sggPrep.privateDir must differ from services.pi-durable.sggPrep.prepDir so cache and drill-down context never enter pi-sgg-vm";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-sgg-prep.serviceConfig = {
+            ProgramArguments = [
+              node
+              "${checkout}/dist/workspaces/sgg/src/prep/host/main.js"
+              "run"
+              "--tab"
+              "meeting_prep"
+              "--prep-dir"
+              cfg.sggPrep.prepDir
+              "--private-dir"
+              cfg.sggPrep.privateDir
+            ];
+            EnvironmentVariables = {
+              HOME = home;
+              PATH = "/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+            };
+            StartInterval = cfg.sggPrep.intervalSeconds;
+            RunAtLoad = true;
+            StandardOutPath = "/tmp/pi-durable-sgg-prep.log";
+            StandardErrorPath = "/tmp/pi-durable-sgg-prep.error.log";
+          };
+        })
       ];
     };
 

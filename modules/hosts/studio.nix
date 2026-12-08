@@ -476,6 +476,9 @@
       tailscaleHttpsPort = 8791;
     };
 
+    # Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665).
+    services.pi-durable.sggPrep.enable = true;
+
     # Dedicated SGG Rex host (durable-pi-workspace#632): supervises
     # `sgg-rex-host.sh run` under launchd KeepAlive so the `SGG Pre-Review`
     # session (Reviews, Dependencies, Audit Fixes, Feed & Metrics tabs running

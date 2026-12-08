@@ -225,8 +225,8 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
     "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
     "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
-    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-sandbox-proxy",
-    "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
+    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-prep",
+    "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
 ])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
 PF_RULES = f'(builtins.head (builtins.filter (lib.hasSuffix "-pi-durable-sgg.pf") {PF_DAEMON}.ProgramArguments))'
@@ -281,7 +281,7 @@ NO_PLANNING = (
 # Studio sets the commissioning inputs, so a scenario forces the ones it is about.
 ENABLED = (
     f"{{ enable = lib.mkForce true; {HOST_AGENT} proxy = {{ network = lib.mkForce null; listenAddress = lib.mkForce null; allowedClients = lib.mkForce [ ]; }}; "
-    "page.tailscaleHttpsPort = lib.mkForce null; sampler.enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; "
+    "page.tailscaleHttpsPort = lib.mkForce null; sampler.enable = lib.mkForce false; sggPrep.enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; "
     f"githubProxy.enable = lib.mkForce false; replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; }}"
 )
 PROXY = (
@@ -4547,6 +4547,51 @@ class CrossNetworkPortAndAddressInvariants(unittest.TestCase):
         for (expected, settings), failed in zip(cases, results):
             with self.subTest(settings=settings):
                 self.assertTrue(any(expected in m for m in failed), failed)
+
+
+class SggPrep(unittest.TestCase):
+    """Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665)."""
+
+    def test_studio_configures_scheduled_meeting_prep_agent(self):
+        agent = studio("{ }", "config.launchd.user.agents.pi-durable-sgg-prep.serviceConfig")
+        node = agent["ProgramArguments"][0]
+        self.assertTrue(node.startswith("/nix/store/") and node.endswith("/bin/node"), node)
+        self.assertEqual(
+            [
+                f"{HOME}/.local/share/pi-durable/sgg-deployment/dist/workspaces/sgg/src/prep/host/main.js",
+                "run",
+                "--tab",
+                "meeting_prep",
+                "--prep-dir",
+                f"{HOME}/.local/state/pi-durable/sgg-host/prep",
+                "--private-dir",
+                f"{HOME}/.local/state/pi-durable/sgg-prep-host",
+            ],
+            agent["ProgramArguments"][1:],
+        )
+        self.assertEqual(HOME, agent["EnvironmentVariables"]["HOME"])
+        self.assertEqual(
+            "/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+            agent["EnvironmentVariables"]["PATH"],
+        )
+        self.assertEqual(900, agent["StartInterval"])
+        self.assertTrue(agent["RunAtLoad"])
+        self.assertEqual("/tmp/pi-durable-sgg-prep.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/pi-durable-sgg-prep.error.log", agent["StandardErrorPath"])
+
+    def test_disabled_or_enable_off_declares_no_agent(self):
+        self.assertNotIn("pi-durable-sgg-prep", studio("{ sggPrep.enable = lib.mkForce false; }", SUMMARY)["agents"])
+        self.assertNotIn("pi-durable-sgg-prep", studio("{ enable = lib.mkForce false; }", SUMMARY)["agents"])
+
+    def test_refuses_bad_interval_or_same_prep_and_private_dir(self):
+        accepted, bad_interval, same_dir = failures(
+            "{ }",
+            "{ sggPrep.intervalSeconds = lib.mkForce 30; }",
+            f'{{ sggPrep.privateDir = lib.mkForce "{HOME}/.local/state/pi-durable/sgg-host/prep"; }}',
+        )
+        self.assertEqual([], accepted)
+        self.assertTrue(any("sggPrep.intervalSeconds must be at least 60" in m for m in bad_interval), bad_interval)
+        self.assertTrue(any("sggPrep.privateDir must differ from" in m for m in same_dir), same_dir)
 
 
 if __name__ == "__main__":
