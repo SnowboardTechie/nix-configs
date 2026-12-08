@@ -1813,15 +1813,14 @@
 
         sggPrep = {
           enable = lib.mkEnableOption ''
-            the host-side SGG Meeting Prep collector (durable-pi-workspace#665):
-            runs every intervalSeconds on Studio to synthesize upcoming Agile6
-            calendar, Hex summary/chapter notes, SGG vault status, and read-only
-            GitHub activity into sgg-host/prep while keeping cache and drill-down
+            the host-side SGG prep collectors (durable-pi-workspace#665–#667):
+            runs `--all` every intervalSeconds on Studio to synthesize registered
+            SGG prep tabs into sgg-host/prep while keeping cache and drill-down
             context isolated in privateDir'';
           intervalSeconds = lib.mkOption {
             type = lib.types.int;
             default = 900;
-            description = "Launchd StartInterval (seconds) between host meeting_prep collection passes.";
+            description = "Launchd StartInterval (seconds) between host SGG prep collection passes.";
           };
           prepDir = lib.mkOption {
             type = lib.types.strMatching "/[^[:space:]]+";
@@ -3050,8 +3049,7 @@
               node
               "${checkout}/dist/workspaces/sgg/src/prep/host/main.js"
               "run"
-              "--tab"
-              "meeting_prep"
+              "--all"
               "--prep-dir"
               cfg.sggPrep.prepDir
               "--private-dir"

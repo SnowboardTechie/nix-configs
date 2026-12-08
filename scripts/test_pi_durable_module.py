@@ -4550,7 +4550,7 @@ class CrossNetworkPortAndAddressInvariants(unittest.TestCase):
 
 
 class SggPrep(unittest.TestCase):
-    """Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665)."""
+    """Host-side SGG prep scheduled job (durable-pi-workspace#665–#667)."""
 
     def test_studio_configures_scheduled_meeting_prep_agent(self):
         agent = studio("{ }", "config.launchd.user.agents.pi-durable-sgg-prep.serviceConfig")
@@ -4560,8 +4560,7 @@ class SggPrep(unittest.TestCase):
             [
                 f"{HOME}/.local/share/pi-durable/sgg-deployment/dist/workspaces/sgg/src/prep/host/main.js",
                 "run",
-                "--tab",
-                "meeting_prep",
+                "--all",
                 "--prep-dir",
                 f"{HOME}/.local/state/pi-durable/sgg-host/prep",
                 "--private-dir",
