@@ -71,12 +71,41 @@
       in
       lib.optionalString (brewAgents != [ ]) ''
         # === re-pin brew-backed launchd agents ===
+        # Only bootout + bootstrap when the Homebrew binary's cdhash/inode
+        # actually changed since the last pin or the job is not currently
+        # running; otherwise unchanged services (notably Loki, which takes ~15s
+        # to become ready after a restart) stay up across routine rebuilds.
         brew_agent_uid=$(/usr/bin/id -u ${config.system.primaryUser})
+        brew_pin_dir="/var/db/nix-darwin-homebrew-pins"
+        /usr/bin/install -d -m 0755 "$brew_pin_dir"
         # shellcheck disable=SC2043 # generated list may hold a single agent
         for brew_agent in ${lib.escapeShellArgs brewAgents}; do
           brew_agent_label="org.nixos.$brew_agent"
           brew_agent_plist="${homeDir}/Library/LaunchAgents/$brew_agent_label.plist"
           [ -f "$brew_agent_plist" ] || continue
+
+          brew_agent_bin=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$brew_agent_plist" 2>/dev/null || true)
+          brew_agent_fp=""
+          case "$brew_agent_bin" in
+            /opt/homebrew/*)
+              if [ -e "$brew_agent_bin" ]; then
+                brew_agent_codesign=$(/usr/bin/codesign -dvvv "$brew_agent_bin" 2>&1 || true)
+                brew_agent_cdhash=$(printf '%s\n' "$brew_agent_codesign" | /usr/bin/awk -F= '/^CDHash=/ && !seen { print $2; seen = 1 }')
+                brew_agent_stat=$(/usr/bin/stat -L -f '%d:%i:%m:%z' "$brew_agent_bin" 2>/dev/null || true)
+                if [ -n "$brew_agent_stat" ]; then
+                  brew_agent_fp="$brew_agent_bin|$brew_agent_cdhash|$brew_agent_stat"
+                fi
+              fi
+              ;;
+          esac
+          brew_agent_pin_file="$brew_pin_dir/$brew_agent_label"
+          brew_agent_prev=$(/bin/cat "$brew_agent_pin_file" 2>/dev/null || true)
+          brew_agent_print=$(/bin/launchctl print "gui/$brew_agent_uid/$brew_agent_label" 2>/dev/null || true)
+          if [ -n "$brew_agent_fp" ] && [ "$brew_agent_fp" = "$brew_agent_prev" ] \
+            && printf '%s\n' "$brew_agent_print" | /usr/bin/grep -E '^[[:space:]]*job state = running$' >/dev/null; then
+            echo "Homebrew binary unchanged and $brew_agent_label running; skipping re-pin."
+            continue
+          fi
 
           echo "Re-pinning $brew_agent_label to its current Homebrew binary..."
           /bin/launchctl bootout "gui/$brew_agent_uid/$brew_agent_label" >/dev/null 2>&1 || true
@@ -93,7 +122,13 @@
             brew_agent_waited=$((brew_agent_waited + 1))
           done
 
-          if ! /bin/launchctl bootstrap "gui/$brew_agent_uid" "$brew_agent_plist"; then
+          if /bin/launchctl bootstrap "gui/$brew_agent_uid" "$brew_agent_plist"; then
+            if [ -n "$brew_agent_fp" ]; then
+              printf '%s\n' "$brew_agent_fp" > "$brew_agent_pin_file"
+            else
+              /bin/rm -f "$brew_agent_pin_file"
+            fi
+          else
             echo "  WARNING: could not bootstrap $brew_agent_label" >&2
           fi
         done

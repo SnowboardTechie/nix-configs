@@ -189,6 +189,7 @@
         {
           job_name = "blackbox";
           metrics_path = "/probe";
+          scrape_timeout = "14s";
           params = { module = ["http_2xx"]; };
           static_configs = [{ targets = cfg.blackbox.targets; }]
             ++ lib.mapAttrsToList
@@ -467,7 +468,7 @@
       } // lib.mapAttrs'
         (name: probe: lib.nameValuePair (contentProbeModule name) {
           prober = "http";
-          timeout = "5s";
+          timeout = probe.timeout;
           http = {
             preferred_ip_protocol = "ip4";
             valid_status_codes = [];
@@ -669,6 +670,15 @@
                   `^` is the start of the body unless the pattern sets `(?m)`).
                 '';
               };
+              timeout = lib.mkOption {
+                type = lib.types.strMatching "[1-9][0-9]*s";
+                default = "5s";
+                example = "10s";
+                description = ''
+                  Per-probe timeout for blackbox_exporter (whole seconds, e.g. `"5s"`,
+                  `"10s"`). Must stay below the blackbox job's `scrape_timeout` (14s).
+                '';
+              };
             };
           });
           default = { };
@@ -749,6 +759,12 @@
           assertion = lib.length (lib.unique (contentProbeUrls ++ cfg.blackbox.targets))
             == lib.length contentProbeUrls + lib.length cfg.blackbox.targets;
           message = "services.monitoring.blackbox: each URL is probed once, in contentProbes or targets, not both.";
+        }
+        {
+          assertion = lib.all
+            (probe: builtins.fromJSON (lib.removeSuffix "s" probe.timeout) <= 12)
+            (lib.attrValues cfg.blackbox.contentProbes);
+          message = "services.monitoring.blackbox.contentProbes: timeout must be 12s or less so it fits within the 14s blackbox scrape_timeout.";
         }
       ];
 

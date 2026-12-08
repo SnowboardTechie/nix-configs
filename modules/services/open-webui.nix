@@ -336,6 +336,8 @@
         services.monitoring.blackbox.contentProbes."Open WebUI" = {
           url = "${if cfg.publicUrl != null then cfg.publicUrl else "http://${cfg.host}:${toString cfg.port}"}/health";
           bodyMatches = "\"status\":\\s*true";
+          # Allow brief Cloudflare tunnel latency when probing publicUrl.
+          timeout = "8s";
         };
       })]);
   };

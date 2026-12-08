@@ -161,7 +161,7 @@ class DashyListenerTests(unittest.TestCase):
         self.assertNotIn("pi-durable-sgg", agents)
         self.assertIn("pi-durable-supervisor", agents)
         self.assertEqual(
-            {"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total"},
+            {"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total", "timeout": "5s"},
             nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."SGG pre-review"'),
         )
         self.assertIn("8790 http://127.0.0.1:8790", activation())
@@ -170,7 +170,7 @@ class DashyListenerTests(unittest.TestCase):
         # Sampler's HTML UI is retired (durable-pi-workspace#642), while :8791
         # stays served for `/api/usage*` and Prometheus's `Claude usage` `/metrics` probe.
         self.assertEqual(
-            {"url": "http://127.0.0.1:8791/metrics", "bodyMatches": "(?m)^pi_durable_sampler_readings_total"},
+            {"url": "http://127.0.0.1:8791/metrics", "bodyMatches": "(?m)^pi_durable_sampler_readings_total", "timeout": "5s"},
             nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Claude usage"'),
         )
         self.assertIn("8791 http://127.0.0.1:8791", activation())
@@ -180,7 +180,7 @@ class DashyListenerTests(unittest.TestCase):
         # `planning-rex`, while :8792 stays served for `/api/*`, `/api/features/*`,
         # and Prometheus's `Planning` `/metrics` probe.
         self.assertEqual(
-            {"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$"},
+            {"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$", "timeout": "5s"},
             nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Planning"'),
         )
         self.assertIn("8792 http://127.0.0.1:8792", activation())

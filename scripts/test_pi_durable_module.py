@@ -1703,7 +1703,7 @@ class PlanningPage(unittest.TestCase):
     def test_route_and_probe_reach_8792_and_no_agent_of_this_module_serves_it(self):
         extra = "config.system.activationScripts.extraActivation.text"
         self.assertIn(" 8792 http://127.0.0.1:8792;", studio("{ }", extra))
-        self.assertEqual({"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$"}, studio("{ }", self.PROBE))
+        self.assertEqual({"url": "http://127.0.0.1:8792/metrics", "bodyMatches": "(?m)^pi_planning_up 1$", "timeout": "5s"}, studio("{ }", self.PROBE))
         # The VM supervisor binds 127.0.0.1:8792 from its own configuration; no agent here starts the service VM or
         # a port forwarder for planning's page.
         programs = studio("{ }", f'lib.mapAttrsToList (_: a: toString (a.serviceConfig.ProgramArguments or [ ])) {AGENTS}')
@@ -3643,7 +3643,7 @@ class SamplerHostAgent(unittest.TestCase):
         self.assertNotIn("pi-durable-sampler", off["activation"])
         self.assertIn("8791 http://127.0.0.1:8791", off["activation"])
         probes = studio(self.OFF, f"config.services.monitoring.blackbox.contentProbes.\"Claude usage\"")
-        self.assertEqual({"url": "http://127.0.0.1:8791/metrics", "bodyMatches": "(?m)^pi_durable_sampler_readings_total"}, probes)
+        self.assertEqual({"url": "http://127.0.0.1:8791/metrics", "bodyMatches": "(?m)^pi_durable_sampler_readings_total", "timeout": "5s"}, probes)
         self.assertEqual(studio(self.ON, self.PROBES), studio(self.OFF, self.PROBES))
         self.assertIn("pi-durable-sampler", studio(self.OFF, self.JOBS))
         self.assertEqual(studio(self.ON, self.JOBS), studio(self.OFF, self.JOBS))
@@ -3721,7 +3721,7 @@ class HostAgent(unittest.TestCase):
         off = studio(self.OFF, SUMMARY)
         self.assertIn("8790 http://127.0.0.1:8790", off["activation"])
         self.assertEqual(1, off["activation"].count("# === pi-durable standing page via Tailscale Serve ==="))
-        self.assertEqual({"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total"},
+        self.assertEqual({"url": "http://127.0.0.1:8790/metrics", "bodyMatches": "(?m)^sgg_pr_polling_cycles_total", "timeout": "5s"},
                          studio(self.OFF, self.PROBE))
         self.assertEqual(studio(self.ON, self.PROBE), studio(self.OFF, self.PROBE))
         # SGG's deprecated web UI tile is retired in favor of Rex (durable-pi-workspace#632).

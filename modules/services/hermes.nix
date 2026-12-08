@@ -1130,6 +1130,8 @@
               lib.nameValuePair "Hermes ${name}" {
                 url = "http://${instance.serve.host}:${toString instance.serve.port}/api/status";
                 bodyMatches = "\"overall\":\\s*\"ok\"";
+                # /api/status can take >5s while a headless agent turn is active.
+                timeout = "10s";
               })
             (lib.filterAttrs (_: instance: instance.serve.enable && instance.gateway.enable)
               enabledHeadlessInstances);

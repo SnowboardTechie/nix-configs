@@ -142,14 +142,17 @@ class Wiring(unittest.TestCase):
 
     def test_each_probe_is_a_blackbox_target_with_its_own_module(self):
         job = blackbox_job()
+        self.assertEqual("14s", job["scrape_timeout"])
         modules = studio("(readJSON blackboxConfig).modules")
         groups = [g for g in job["static_configs"] if "probe" in g.get("labels", {})]
         self.assertEqual(set(STUDIO_PROBES), {g["labels"]["probe"] for g in groups})
+        expected_timeouts = {"Hermes traci": "10s", "Open WebUI": "8s"}
         for group in groups:
             name = group["labels"]["probe"]
             with self.subTest(probe=name):
                 self.assertEqual([STUDIO_PROBES[name][0]], group["targets"])
                 module = modules[group["labels"]["__param_module"]]
+                self.assertEqual(expected_timeouts.get(name, "5s"), module["timeout"])
                 self.assertEqual(1, len(module["http"]["fail_if_body_not_matches_regexp"]))
 
     def test_plain_targets_keep_the_status_only_module(self):
@@ -259,6 +262,23 @@ class Refusals(unittest.TestCase):
             cwd=REPO, text=True, capture_output=True)
         self.assertNotEqual(0, result.returncode, result.stdout)
         self.assertIn("url", result.stderr)
+
+    def test_timeout_must_fit_within_scrape_timeout(self):
+        ok_12s = '{ services.monitoring.blackbox.contentProbes.Slow = { url = "http://127.0.0.1:1/"; bodyMatches = "x"; timeout = "12s"; }; }'
+        self.assertEqual([], failures(ok_12s))
+        for bad in ("13s", "15s"):
+            with self.subTest(timeout=bad):
+                extra = f'{{ services.monitoring.blackbox.contentProbes.Slow = {{ url = "http://127.0.0.1:1/"; bodyMatches = "x"; timeout = "{bad}"; }}; }}'
+                self.assertTrue(any("timeout must be 12s or less" in m for m in failures(extra)), failures(extra))
+        for invalid in ("0s", "500ms"):
+            with self.subTest(invalid=invalid):
+                result = subprocess.run(
+                    ["nix", "eval", "--json", "--impure", "--expr", studio_expr(
+                        "config.services.monitoring.blackbox.contentProbes",
+                        f'{{ services.monitoring.blackbox.contentProbes.Slow = {{ url = "http://127.0.0.1:1/"; bodyMatches = "x"; timeout = "{invalid}"; }}; }}')],
+                    cwd=REPO, text=True, capture_output=True)
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn("timeout", result.stderr)
 
 
 class GeneratedConfigs(unittest.TestCase):
