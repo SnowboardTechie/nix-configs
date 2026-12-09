@@ -16,6 +16,7 @@
       element
       # Service modules
       syncthing
+      superwhisper
     ];
 
     # === Core System Settings ===
@@ -38,6 +39,7 @@
     # === Enable Services ===
 
     services.syncthing.enable = true;
+    services.superwhisper.enable = true;
 
     # === Host-specific System Packages ===
 

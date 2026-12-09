@@ -11,7 +11,7 @@ modules/
 ├── base/       # Core system: fonts, homebrew, nix-settings, zsh
 ├── dev/        # Development: cli-tools, editors, git
 ├── desktop/    # GUI: shared macOS apps plus NixOS gnome, gaming, and audio
-├── services/   # Daemons/agents: Hermes, ollama, monitoring, fseventsd watchdog, NAS storage health, NAS share mounts, the bot service and its encrypted NAS backup, the voice service, SMB, syncthing, Artifact Shelf, Pi Durable, SGG Rex host, Studio Ops Rex host, Planning Rex host (Dashy and Obsidian Sync/backup modules retained, disabled), oMLX trial (imported, disabled)
+├── services/   # Daemons/agents: Hermes, ollama, monitoring, fseventsd watchdog, NAS storage health, NAS share mounts, the bot service and its encrypted NAS backup, the voice service, SMB, syncthing, Superwhisper (meeting audio pruned after 7 days), Artifact Shelf, Pi Durable, SGG Rex host, Studio Ops Rex host, Planning Rex host (Dashy and Obsidian Sync/backup modules retained, disabled), oMLX trial (imported, disabled)
 ├── hosts/      # Compositions: a6mbp, mbp, studio (Darwin), gnarbox (NixOS)
 └── dev-envs/   # VA project environments
 ```
@@ -62,6 +62,8 @@ Gnarbox is a GNOME gaming desktop with Tailscale, a Hermes Desktop/CLI client of
 **Location:** [`modules/hosts/gnarbox.nix`](modules/hosts/gnarbox.nix)
 
 ### Shared Configuration
+
+Every Mac runs **Superwhisper** for dictation and meeting notes (`services.superwhisper`). Its app folder is `~/Library/Superwhisper`, outside the iCloud-synced `~/Documents`, and a daily launchd agent deletes each meeting's audio after 7 days while keeping its summary, notes and transcript. Hex, used from 2026-11-03 to 2026-12-09, is retired; its meetings and the Granola-era meetings it held were imported into Superwhisper, and the originals are archived on Studio.
 
 Managed hosts share common packages through feature modules on both Darwin and NixOS. All three Macs install Element Desktop as their Matrix client ([`modules/desktop/element.nix`](modules/desktop/element.nix)). Matrix is now mainly for bot alerts, so the client is native: it keeps notifying after its window closes, which neither Element's web build nor the Cinny web app can do, and it leaves Cmd-H to macOS (Cinny binds it to spoiler formatting). Cinny Desktop was dropped earlier because it was slow to reconnect after sleep; Gnarbox still installs it on its own. The iPad build of Element X runs on Apple-silicon Macs but can't be installed declaratively (mas doesn't support iPad apps).
 

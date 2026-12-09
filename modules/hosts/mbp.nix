@@ -20,6 +20,7 @@
       gaming
       # Service modules
       syncthing
+      superwhisper
       hermes
     ];
 
@@ -43,6 +44,7 @@
     # === Enable Services ===
 
     services.syncthing.enable = true;
+    services.superwhisper.enable = true;
     services.tailscale.enable = true;
     services.hermes = {
       enable = true;

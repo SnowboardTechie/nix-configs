@@ -35,7 +35,7 @@ nix-configs/
 │   ├── base/              # Core: fonts, homebrew, nix-settings, zsh
 │   ├── dev/               # Dev tools: cli-tools, editors, git
 │   ├── desktop/           # NixOS-only modules: gnome, gaming, audio
-│   ├── services/          # Daemons: ollama, open-webui, monitoring, smb-mount, syncthing, icloud-backup
+│   ├── services/          # Daemons: ollama, open-webui, monitoring, smb-mount, syncthing, icloud-backup, superwhisper
 │   ├── hosts/             # Darwin: a6mbp, mbp, studio; NixOS: gnarbox
 │   └── dev-envs/          # VA project shells (see dev-envs/AGENTS.md)
 └── overlays/              # Single overlay: nixpkgs-unstable → pkgs.unstable

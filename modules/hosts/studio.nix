@@ -35,6 +35,7 @@
       nas-mounts
       smb-mount
       syncthing
+      superwhisper
       icloud-backup
       hermes
       hermes-nas-backup
@@ -84,6 +85,7 @@
     services.monitoring.enable = true;
     services.smb-mount.enable = true;
     services.syncthing.enable = true;
+    services.superwhisper.enable = true;
     services.tailscale.enable = true;
     services.icloud-backup.enable = true;
     services.hermes = {
