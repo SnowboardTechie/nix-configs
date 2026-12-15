@@ -147,6 +147,7 @@
         enable = lib.mkEnableOption "nightly backup of macOS Supernote Partner files to the NAS";
 
         partnerRoot = lib.mkOption {
+          # Allows spaces because the default contains "Application Support".
           type = lib.types.strMatching "/[^\n]+";
           default = "${homeDir}/Library/Containers/com.ratta.supernote/Data/Library/Application Support/com.ratta.supernote";
           description = "Supernote Partner's container folder holding synced `<account>/Supernote` directories.";
@@ -229,9 +230,9 @@
             StandardErrorPath = "/tmp/supernote-nas-backup.error.log";
           };
 
+          environment.etc."supernote-nas-backup/run.sh".source = runScript;
+
           system.activationScripts.extraActivation.text = lib.mkAfter ''
-            /usr/bin/install -d -m 0755 -o root -g wheel /etc/supernote-nas-backup
-            /bin/ln -sfn "${runScript}" /etc/supernote-nas-backup/run.sh
             /usr/bin/install -d -m 0755 -o root -g wheel "${launcherDir}"
             snb_current_rev=$(/bin/cat "${launcherStamp}" 2>/dev/null || true)
             if [ ! -x "${launcherPath}" ] || [ "$snb_current_rev" != "${launcherRevision}" ]; then
@@ -248,6 +249,17 @@
               /bin/chmod 0644 "${launcherStamp}.tmp"
               /bin/mv -f "${launcherStamp}.tmp" "${launcherStamp}"
               if [ "$snb_existed" -eq 1 ]; then
+                snb_uid=$(/usr/bin/id -u ${lib.escapeShellArg config.system.primaryUser} 2>/dev/null || true)
+                if [ -n "$snb_uid" ]; then
+                  /bin/launchctl bootout "gui/$snb_uid/org.nixos.supernote-nas-backup" >/dev/null 2>&1 || true
+                  snb_waited=0
+                  while /bin/launchctl print "gui/$snb_uid/org.nixos.supernote-nas-backup" >/dev/null 2>&1; do
+                    [ "$snb_waited" -ge 140 ] && break
+                    /bin/sleep 0.5
+                    snb_waited=$((snb_waited + 1))
+                  done
+                fi
+                /bin/rm -f ${lib.escapeShellArg "${homeDir}/Library/LaunchAgents/org.nixos.supernote-nas-backup.plist"}
                 echo "WARNING: supernote-nas-backup launcher updated at ${launcherPath}; re-grant Full Disk Access if backups report Operation not permitted." >&2
               fi
             fi

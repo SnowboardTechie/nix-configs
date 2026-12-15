@@ -164,6 +164,7 @@ class ModuleEval(unittest.TestCase):
           cfg = config.services.supernote-nas-backup;
           agent = agent;
           activation = config.system.activationScripts.extraActivation.text;
+          etcRun = config.environment.etc."supernote-nas-backup/run.sh".source;
           textfiles = config.services.monitoring.nodeExporter.textfileDirectories;
         }""")
         cfg = got["cfg"]
@@ -180,10 +181,12 @@ class ModuleEval(unittest.TestCase):
         self.assertEqual("org.nixos.supernote-nas-backup", agent["Label"])
         self.assertEqual(["/usr/local/libexec/supernote-nas-backup/launcher"], agent["ProgramArguments"])
         self.assertIsNone(agent["EnvironmentVariables"])
-        self.assertIn("/etc/supernote-nas-backup/run.sh", got["activation"])
         self.assertIn("com.snowboardtechie.supernote-nas-backup-launcher", got["activation"])
         self.assertIn("--options runtime", got["activation"])
         self.assertIn("launcher.rev", got["activation"])
+        self.assertIn("launchctl bootout", got["activation"])
+        self.assertIn("launchctl print", got["activation"])
+        self.assertIn("org.nixos.supernote-nas-backup.plist", got["activation"])
         self.assertIn(".tmp", got["activation"])
         self.assertIn("mv -f", got["activation"])
         self.assertIn(cfg["metricsDir"], got["textfiles"])
@@ -218,10 +221,10 @@ class ModuleEval(unittest.TestCase):
             self.assertIn("runtime", cs.stderr)
             self.assertIn("Identifier=com.snowboardtechie.supernote-nas-backup-launcher", cs.stderr)
 
-        run_drv = next((d for d in ctx_names if "supernote-nas-backup-run.sh" in d), None)
-        self.assertIsNotNone(run_drv)
+        run_drv = studio('config.environment.etc."supernote-nas-backup/run.sh".source.drvPath')
         run_out = nix("build", "--no-link", "--print-out-paths", f"{run_drv}^*")
         run_sh = Path(run_out.strip().splitlines()[-1])
+        self.assertEqual(str(run_sh), got["etcRun"])
         subprocess.run(["/bin/bash", "-n", str(run_sh)], check=True)
         run_text = run_sh.read_text()
         for expected in (
@@ -245,9 +248,11 @@ class ModuleEval(unittest.TestCase):
     def test_disabled_declares_nothing_and_assertions_refuse_bad_paths(self):
         got = studio("""{
           agent = config.launchd.user.agents ? supernote-nas-backup;
+          hasEtcRun = config.environment.etc ? "supernote-nas-backup/run.sh";
           textfiles = config.services.monitoring.nodeExporter.textfileDirectories;
         }""", "{ services.supernote-nas-backup.enable = lib.mkForce false; }")
         self.assertFalse(got["agent"])
+        self.assertFalse(got["hasEtcRun"])
         self.assertFalse(any("supernote-nas-backup" in p for p in got["textfiles"]))
 
         for extra, message in (
@@ -319,6 +324,59 @@ class BackupScript(unittest.TestCase):
         res = h.run(PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin")
         self.assertNotEqual(0, res.returncode)
         self.assertIn("checksum mismatch", res.stderr)
+        self.assertEqual([], h.published())
+        self.assertEqual(0, h.metric("supernote_nas_backup_success"))
+
+    def test_refuses_symlinked_staging_metrics_and_sweeps_symlinked_work(self):
+        h = Harness(self)
+        target = h.tmp / "target-dir"
+        target.mkdir()
+
+        bad_staging = h.tmp / "staging-link"
+        bad_staging.symlink_to(target)
+        res1 = h.run("20261215T114516Z", STAGING_DIR=str(bad_staging))
+        self.assertNotEqual(0, res1.returncode)
+        self.assertIn("must not be a symlink", res1.stderr)
+        self.assertEqual([], list(target.iterdir()))
+
+        bad_metrics = h.tmp / "metrics-link"
+        bad_metrics.symlink_to(target)
+        res2 = h.run("20261215T114517Z", METRICS_DIR=str(bad_metrics))
+        self.assertNotEqual(0, res2.returncode)
+        self.assertIn("must not be a symlink", res2.stderr)
+        self.assertEqual([], list(target.iterdir()))
+
+        h.staging.mkdir(mode=0o700, exist_ok=True)
+        planted_work = h.staging / "work-20261215T114518Z"
+        planted_work.symlink_to(target)
+        res3 = h.run("20261215T114518Z")
+        self.assertEqual(0, res3.returncode, res3.stderr)
+        self.assertFalse(planted_work.exists() or planted_work.is_symlink())
+        self.assertEqual([], list(target.iterdir()))
+        self.assertEqual(["20261215T114518Z"], h.published())
+
+    def test_refuses_symlink_swap_before_copy_to_share(self):
+        h = Harness(self)
+        secret = h.tmp / "fda-secret.txt"
+        secret.write_text("TOP-SECRET-DATA")
+        bin_dir = h.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "cp").write_text(
+            f'#!/bin/sh\n'
+            f'for arg; do\n'
+            f'  case "$arg" in\n'
+            f'    */MANIFEST.json)\n'
+            f'      /bin/rm -f "$arg"\n'
+            f'      /bin/ln -s "{secret}" "$arg"\n'
+            f'      ;;\n'
+            f'  esac\n'
+            f'done\n'
+            f'exec /bin/cp "$@"\n'
+        )
+        (bin_dir / "cp").chmod(0o755)
+        res = h.run("20261215T114519Z", PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin")
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("must not be a symlink", res.stderr)
         self.assertEqual([], h.published())
         self.assertEqual(0, h.metric("supernote_nas_backup_success"))
 
@@ -399,6 +457,59 @@ class BackupScript(unittest.TestCase):
         res = h.run("20261215T114515Z", TIMEOUT_CMD=str(fake_timeout))
         self.assertNotEqual(0, res.returncode)
         self.assertIn("timed out or failed", res.stderr)
+        self.assertEqual([], h.published())
+        self.assertEqual(0, h.metric("supernote_nas_backup_success"))
+
+    def test_refuses_symlinked_staging_metrics_and_sweeps_symlinked_work(self):
+        h = Harness(self)
+        target = h.tmp / "target-dir"
+        target.mkdir()
+
+        bad_staging = h.tmp / "staging-link"
+        bad_staging.symlink_to(target)
+        res1 = h.run("20261215T114516Z", STAGING_DIR=str(bad_staging))
+        self.assertNotEqual(0, res1.returncode)
+        self.assertIn("must not be a symlink", res1.stderr)
+        self.assertEqual([], list(target.iterdir()))
+
+        bad_metrics = h.tmp / "metrics-link"
+        bad_metrics.symlink_to(target)
+        res2 = h.run("20261215T114517Z", METRICS_DIR=str(bad_metrics))
+        self.assertNotEqual(0, res2.returncode)
+        self.assertIn("must not be a symlink", res2.stderr)
+        self.assertEqual([], list(target.iterdir()))
+
+        h.staging.mkdir(mode=0o700, exist_ok=True)
+        planted_work = h.staging / "work-20261215T114518Z"
+        planted_work.symlink_to(target)
+        res3 = h.run("20261215T114518Z")
+        self.assertEqual(0, res3.returncode, res3.stderr)
+        self.assertFalse(planted_work.exists() or planted_work.is_symlink())
+        self.assertEqual([], list(target.iterdir()))
+        self.assertEqual(["20261215T114518Z"], h.published())
+
+    def test_refuses_symlink_swap_before_copy_to_share(self):
+        h = Harness(self)
+        secret = h.tmp / "fda-secret.txt"
+        secret.write_text("TOP-SECRET-DATA")
+        bin_dir = h.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "cp").write_text(
+            f'#!/bin/sh\n'
+            f'for arg; do\n'
+            f'  case "$arg" in\n'
+            f'    */MANIFEST.json)\n'
+            f'      /bin/rm -f "$arg"\n'
+            f'      /bin/ln -s "{secret}" "$arg"\n'
+            f'      ;;\n'
+            f'  esac\n'
+            f'done\n'
+            f'exec /bin/cp "$@"\n'
+        )
+        (bin_dir / "cp").chmod(0o755)
+        res = h.run("20261215T114519Z", PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin")
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("must not be a symlink", res.stderr)
         self.assertEqual([], h.published())
         self.assertEqual(0, h.metric("supernote_nas_backup_success"))
 

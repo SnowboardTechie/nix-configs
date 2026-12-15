@@ -24,7 +24,7 @@ STAMP_RE='^[0-9]{8}T[0-9]{6}Z$'
 ARCHIVE=supernote.tar.zst
 METRICS_FILE="$METRICS_DIR/supernote-nas-backup.prom"
 LOCK_DIR="$STAGING_DIR/lock"
-WORK="$STAGING_DIR/work-$STAMP"
+WORK=""
 PARTIAL="$DEST_DIR/.partial-$STAMP"
 FINAL="$DEST_DIR/$STAMP"
 stage="starting"
@@ -48,18 +48,83 @@ share_test() {
 json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n'; }
 
 previous_success() {
-  [ -f "$METRICS_FILE" ] || return 0
+  [ -f "$METRICS_FILE" ] && [ ! -L "$METRICS_FILE" ] || return 0
   sed -n 's/^supernote_nas_backup_last_success_timestamp_seconds \([0-9][0-9]*\)$/\1/p' "$METRICS_FILE" | head -n 1
 }
 
+ensure_local_dir() {
+  local target="$1" mode="$2" rel rest seg cur
+  case "$target" in
+    /?*) ;;
+    *) log "ERROR: path must be absolute: $target" >&2; return 1 ;;
+  esac
+  case "$target/" in
+    *'/../'* | *'/./'* | *'//'*) log "ERROR: path must be plain: $target" >&2; return 1 ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    case "$target" in
+      "$HOME")
+        if [ -L "$HOME" ] || [ ! -d "$HOME" ]; then
+          log "ERROR: $HOME must not be a symlink" >&2
+          return 1
+        fi
+        return 0
+        ;;
+      "$HOME"/?*)
+        if [ -L "$HOME" ] || [ ! -d "$HOME" ]; then
+          log "ERROR: $HOME must not be a symlink" >&2
+          return 1
+        fi
+        cur="$HOME"
+        rel=${target#"$HOME"/}
+        ;;
+      *)
+        cur=""
+        rel=${target#/}
+        ;;
+    esac
+  else
+    cur=""
+    rel=${target#/}
+  fi
+  rest=$rel
+  while [ -n "$rest" ]; do
+    seg=${rest%%/*}
+    if [ "$seg" = "$rest" ]; then
+      rest=""
+    else
+      rest=${rest#*/}
+    fi
+    cur="$cur/$seg"
+    if [ -L "$cur" ]; then
+      log "ERROR: $cur must not be a symlink" >&2
+      return 1
+    fi
+    if [ ! -e "$cur" ]; then
+      if [ -z "$rest" ]; then
+        mkdir -m "$mode" "$cur" || return 1
+      else
+        mkdir "$cur" || return 1
+      fi
+    elif [ ! -d "$cur" ]; then
+      log "ERROR: $cur exists and is not a directory" >&2
+      return 1
+    fi
+  done
+  if [ -L "$target" ] || [ ! -d "$target" ]; then
+    log "ERROR: $target must not be a symlink" >&2
+    return 1
+  fi
+}
+
 write_metrics() {
-  local success="$1" now last_success
+  local success="$1" now last_success tmp_prom
   now=$(date +%s)
   last_success=$(previous_success)
   [ "$success" = 1 ] && last_success=$now
-  mkdir -p "$METRICS_DIR"
-  chmod 755 "$METRICS_DIR"
-  {
+  ensure_local_dir "$METRICS_DIR" 755 || return 1
+  tmp_prom=$(mktemp "$METRICS_DIR/.supernote-nas-backup.prom.XXXXXX") || return 1
+  if ! {
     echo "# HELP supernote_nas_backup_success Whether the last Supernote Partner backup run published an archive to the NAS."
     echo "# TYPE supernote_nas_backup_success gauge"
     echo "supernote_nas_backup_success $success"
@@ -76,15 +141,21 @@ write_metrics() {
       echo "# TYPE supernote_nas_backup_archive_bytes gauge"
       echo "supernote_nas_backup_archive_bytes $archive_bytes"
     fi
-  } > "$METRICS_DIR/.supernote-nas-backup.prom.$$"
-  chmod 644 "$METRICS_DIR/.supernote-nas-backup.prom.$$"
-  mv -f "$METRICS_DIR/.supernote-nas-backup.prom.$$" "$METRICS_FILE"
+  } > "$tmp_prom"; then
+    rm -f "$tmp_prom"
+    return 1
+  fi
+  chmod 644 "$tmp_prom" || { rm -f "$tmp_prom"; return 1; }
+  if ! mv -f "$tmp_prom" "$METRICS_FILE"; then
+    rm -f "$tmp_prom"
+    return 1
+  fi
 }
 
 on_exit() {
   local code=$?
   trap - EXIT
-  [ "$work_made" -eq 1 ] && rm -rf "$WORK"
+  [ "$work_made" -eq 1 ] && [ -n "$WORK" ] && rm -rf "$WORK"
   if [ "$code" -ne 0 ] && [ "$published" -eq 0 ] && [ "$partial_made" -eq 1 ]; then
     run rm -rf "$PARTIAL" 2>/dev/null || true
   fi
@@ -101,26 +172,40 @@ trap 'exit 143' TERM
 trap 'exit 130' HUP INT
 
 # --- lock ------------------------------------------------------------------
-mkdir -p "$STAGING_DIR"
-chmod 700 "$STAGING_DIR"
+ensure_local_dir "$STAGING_DIR" 700 || fail "unsafe staging directory $STAGING_DIR"
+ensure_local_dir "$METRICS_DIR" 755 || fail "unsafe metrics directory $METRICS_DIR"
+[ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+  [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
+  holder=""
+  if [ -f "$LOCK_DIR/pid" ] && [ ! -L "$LOCK_DIR/pid" ]; then
+    holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+  fi
   if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
     log "Another backup (pid $holder) is running; skipping."
     exit 0
   fi
   rm -f "$LOCK_DIR/pid"
   rmdir "$LOCK_DIR" 2>/dev/null || fail "could not recover a stale lock at $LOCK_DIR"
+  [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
   mkdir "$LOCK_DIR" || fail "could not take the lock at $LOCK_DIR"
   log "Recovered a stale lock."
 fi
-echo $$ > "$LOCK_DIR/pid"
+[ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
+[ ! -L "$LOCK_DIR/pid" ] || fail "lock pid must not be a symlink: $LOCK_DIR/pid"
+( set -C; echo $$ > "$LOCK_DIR/pid" ) || fail "could not write lock pid at $LOCK_DIR/pid"
 locked=1
+shopt -s nullglob
 for stale in "$STAGING_DIR"/work-*; do
-  [ -d "$stale" ] && [ ! -L "$stale" ] || continue
-  rm -rf "$stale" || fail "could not remove the stale working directory $stale"
-  log "Removed a stale working directory ${stale##*/}."
+  if [ -L "$stale" ]; then
+    rm -f "$stale" || fail "could not remove symlinked stale working entry $stale"
+    log "Removed symlinked stale working entry ${stale##*/}."
+  elif [ -d "$stale" ]; then
+    rm -rf "$stale" || fail "could not remove the stale working directory $stale"
+    log "Removed a stale working directory ${stale##*/}."
+  fi
 done
+shopt -u nullglob
 
 log "=== Supernote NAS backup $STAMP ==="
 
@@ -175,7 +260,9 @@ if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
 fi
 
 # --- archive and verify on local disk --------------------------------------
-mkdir -p "$WORK"
+ensure_local_dir "$STAGING_DIR" 700 || fail "unsafe staging directory $STAGING_DIR"
+WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
+[ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
 work_made=1
 stage="creating compressed archive"
 tar -C "$source_dir" -cf "$WORK/members.tar" --exclude '.DS_Store' --exclude '*.tmp' . \
@@ -192,11 +279,18 @@ stage="verifying archive"
 cmp -s "$WORK/members" "$WORK/listed" \
   || fail "verified member list differs from source ($files files expected)"
 
-sha=$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')
+[ -f "$WORK/$ARCHIVE" ] && [ ! -L "$WORK/$ARCHIVE" ] || fail "archive must be a regular file: $WORK/$ARCHIVE"
+archive_sha=$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')
 archive_bytes=$(stat -f %z "$WORK/$ARCHIVE")
-cat > "$WORK/MANIFEST.json" <<EOF
-{"stamp": "$STAMP", "host": "$(json_escape "$(hostname -s)")", "source": "$(json_escape "$source_dir")", "archive": "$ARCHIVE", "sha256": "$sha", "bytes": $archive_bytes, "files": $files, "format": "tar, zstd"}
+[ ! -L "$WORK/MANIFEST.json" ] && [ ! -e "$WORK/MANIFEST.json" ] || fail "unexpected pre-existing manifest: $WORK/MANIFEST.json"
+(
+  set -C
+  cat > "$WORK/MANIFEST.json" <<EOF
+{"stamp": "$STAMP", "host": "$(json_escape "$(hostname -s)")", "source": "$(json_escape "$source_dir")", "archive": "$ARCHIVE", "sha256": "$archive_sha", "bytes": $archive_bytes, "files": $files, "format": "tar, zstd"}
 EOF
+) || fail "could not write $WORK/MANIFEST.json"
+[ -f "$WORK/MANIFEST.json" ] && [ ! -L "$WORK/MANIFEST.json" ] || fail "manifest must be a regular file: $WORK/MANIFEST.json"
+manifest_sha=$(shasum -a 256 "$WORK/MANIFEST.json" | awk '{print $1}')
 
 # --- publish ---------------------------------------------------------------
 stage="writing to the NAS"
@@ -225,10 +319,16 @@ if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
 fi
 run mkdir "$PARTIAL" || fail "could not create $PARTIAL"
 partial_made=1
-run cp "$WORK/$ARCHIVE" "$WORK/MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"
+run cp -P "$WORK/$ARCHIVE" "$WORK/MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"
 stage="reading the NAS copy back"
 for f in "$ARCHIVE" MANIFEST.json; do
-  want=$(shasum -a 256 "$WORK/$f" | awk '{print $1}')
+  if [ "$f" = "$ARCHIVE" ]; then want="$archive_sha"; else want="$manifest_sha"; fi
+  if share_test -L "$PARTIAL/$f"; then
+    fail "NAS copy $PARTIAL/$f must not be a symlink"
+  fi
+  if ! share_test -f "$PARTIAL/$f"; then
+    fail "NAS copy $PARTIAL/$f is not a regular file"
+  fi
   got=$(run shasum -a 256 "$PARTIAL/$f" | awk '{print $1}') || fail "could not read back $f"
   [ "$want" = "$got" ] || fail "checksum mismatch on the NAS copy of $f"
 done
