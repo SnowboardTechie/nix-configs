@@ -355,6 +355,17 @@ class BackupScript(unittest.TestCase):
         self.assertEqual([], list(target.iterdir()))
         self.assertEqual(["20261215T114518Z"], h.published())
 
+        h.metrics.mkdir(mode=0o755, exist_ok=True)
+        prom = h.metrics / "supernote-nas-backup.prom"
+        prom.unlink(missing_ok=True)
+        prom.symlink_to(target)
+        res4 = h.run("20261215T114523Z")
+        self.assertEqual(0, res4.returncode, res4.stderr)
+        self.assertEqual([], list(target.iterdir()))
+        self.assertFalse(prom.is_symlink())
+        self.assertTrue(prom.is_file())
+        self.assertEqual(1, h.metric("supernote_nas_backup_success"))
+
     def test_refuses_symlink_swap_before_copy_to_share(self):
         h = Harness(self)
         secret = h.tmp / "fda-secret.txt"

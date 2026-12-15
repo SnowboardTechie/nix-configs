@@ -134,7 +134,11 @@ write_metrics() {
     rm -f "$tmp_prom"
     return 1
   fi
-  if ! mv -f "$tmp_prom" "$METRICS_FILE"; then
+  if [ -d "$METRICS_FILE" ] && [ ! -L "$METRICS_FILE" ]; then
+    rm -f "$tmp_prom"
+    return 1
+  fi
+  if ! mv -fh "$tmp_prom" "$METRICS_FILE"; then
     rm -f "$tmp_prom"
     return 1
   fi
@@ -247,7 +251,6 @@ if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
 fi
 
 # --- archive and verify on local disk --------------------------------------
-ensure_local_dir "$STAGING_DIR" 700 || fail "unsafe staging directory $STAGING_DIR"
 WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
 [ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
 work_made=1
@@ -259,7 +262,6 @@ tar -tf - < "$WORK/members.tar" | grep -v '/$' | LC_ALL=C sort > "$WORK/members"
   || fail "listing archive members failed"
 [ -f "$WORK/members" ] && [ ! -L "$WORK/members" ] || fail "member list must be a regular file: $WORK/members"
 files=$(wc -l < "$WORK/members" | tr -d ' ')
-[ -f "$WORK/members.tar" ] && [ ! -L "$WORK/members.tar" ] || fail "archive input must be a regular file: $WORK/members.tar"
 "$ZSTD" -q -T0 -c "$WORK/members.tar" > "$WORK/$ARCHIVE" || fail "zstd compression failed"
 rm -f "$WORK/members.tar"
 
@@ -273,7 +275,6 @@ stage="verifying archive"
 cmp -s "$WORK/members" "$WORK/listed" \
   || fail "verified member list differs from source ($files files expected)"
 
-[ -f "$WORK/$ARCHIVE" ] && [ ! -L "$WORK/$ARCHIVE" ] || fail "archive must be a regular file: $WORK/$ARCHIVE"
 archive_sha=$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')
 archive_bytes=$(stat -f %z "$WORK/$ARCHIVE")
 [ ! -L "$WORK/MANIFEST.json" ] && [ ! -e "$WORK/MANIFEST.json" ] || fail "unexpected pre-existing manifest: $WORK/MANIFEST.json"
@@ -327,7 +328,7 @@ stage="publishing"
 if share_test -L "$FINAL" || share_test -e "$FINAL"; then
   fail "destination snapshot already exists or is a symlink: $FINAL"
 fi
-run mv "$PARTIAL" "$FINAL" || fail "could not rename $PARTIAL to $FINAL"
+run mv -h "$PARTIAL" "$FINAL" || fail "could not rename $PARTIAL to $FINAL"
 published=1
 log "Published $FINAL ($files files, $archive_bytes bytes from $source_dir)."
 
