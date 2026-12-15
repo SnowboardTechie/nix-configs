@@ -6,8 +6,78 @@
     let
       cfg = config.services.supernote-nas-backup;
       homeDir = "/Users/${config.system.primaryUser}";
-      script = pkgs.writeShellScript "supernote-nas-backup"
-        (builtins.readFile ../../scripts/supernote-nas-backup.sh);
+      script = ../../scripts/supernote-nas-backup.sh;
+      launcherPath = "/usr/local/libexec/supernote-nas-backup/launcher";
+      launcher = pkgs.runCommand "supernote-nas-backup-launcher"
+        { nativeBuildInputs = [ pkgs.stdenv.cc ]; }
+        ''
+          mkdir -p "$out/bin"
+          cat > main.c <<'EOF'
+          #include <errno.h>
+          #include <signal.h>
+          #include <stdio.h>
+          #include <sys/wait.h>
+          #include <unistd.h>
+
+          static volatile sig_atomic_t g_child = -1;
+
+          static void forward_signal(int sig) {
+            pid_t pid = (pid_t)g_child;
+            if (pid > 0) {
+              kill(pid, sig);
+            }
+          }
+
+          int main(void) {
+            sigset_t mask, oldmask;
+            sigemptyset(&mask);
+            sigaddset(&mask, SIGTERM);
+            sigaddset(&mask, SIGINT);
+            sigaddset(&mask, SIGHUP);
+            if (sigprocmask(SIG_BLOCK, &mask, &oldmask) != 0) {
+              perror("sigprocmask");
+              return 1;
+            }
+
+            pid_t pid = fork();
+            if (pid < 0) {
+              perror("fork");
+              return 1;
+            }
+            if (pid == 0) {
+              sigprocmask(SIG_SETMASK, &oldmask, NULL);
+              char *const args[] = { "/bin/bash", "/etc/supernote-nas-backup/run.sh", NULL };
+              execv(args[0], args);
+              perror("execv");
+              _exit(127);
+            }
+
+            g_child = pid;
+            struct sigaction sa;
+            sa.sa_handler = forward_signal;
+            sigemptyset(&sa.sa_mask);
+            sa.sa_flags = SA_RESTART;
+            sigaction(SIGTERM, &sa, NULL);
+            sigaction(SIGINT, &sa, NULL);
+            sigaction(SIGHUP, &sa, NULL);
+            if (sigprocmask(SIG_SETMASK, &oldmask, NULL) != 0) {
+              perror("sigprocmask");
+            }
+
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0) {
+              if (errno != EINTR) {
+                perror("waitpid");
+                return 1;
+              }
+            }
+            if (WIFEXITED(status)) return WEXITSTATUS(status);
+            if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+            return 1;
+          }
+          EOF
+          cc -O2 -Wall -Wextra -Werror main.c -o "$out/bin/supernote-nas-backup-launcher"
+        '';
       logFile = "/tmp/supernote-nas-backup.log";
       time = "${toString cfg.hour}:${lib.fixedWidthNumber 2 cfg.minute}";
 
@@ -125,8 +195,8 @@
 
           launchd.user.agents.supernote-nas-backup.serviceConfig = {
             Label = "org.nixos.supernote-nas-backup";
-            # Invoke through stable /bin/bash so a one-time macOS Full Disk Access grant survives nixpkgs bash bumps.
-            ProgramArguments = [ "/bin/bash" "${script}" ];
+            # Invoke through a dedicated root-owned fork+execv launcher so TCC Full Disk Access stays isolated from /bin/bash and survives nixpkgs updates.
+            ProgramArguments = [ launcherPath ];
             StartCalendarInterval = [{ Hour = cfg.hour; Minute = cfg.minute; }];
             EnvironmentVariables = {
               HOME = homeDir;
@@ -151,6 +221,16 @@
             StandardOutPath = logFile;
             StandardErrorPath = "/tmp/supernote-nas-backup.error.log";
           };
+
+          system.activationScripts.extraActivation.text = lib.mkAfter ''
+            install -d -m 0755 -o root -g wheel /etc/supernote-nas-backup
+            ln -sfn "${script}" /etc/supernote-nas-backup/run.sh
+            install -d -m 0755 -o root -g wheel /usr/local/libexec/supernote-nas-backup
+            if [ ! -x "${launcherPath}" ]; then
+              install -m 0755 -o root -g wheel "${launcher}/bin/supernote-nas-backup-launcher" "${launcherPath}"
+              /usr/bin/codesign --force --sign - --identifier com.snowboardtechie.supernote-nas-backup-launcher "${launcherPath}"
+            fi
+          '';
         }
 
         (lib.optionalAttrs (options.services ? monitoring) {

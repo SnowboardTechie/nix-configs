@@ -165,6 +165,7 @@ class ModuleEval(unittest.TestCase):
         got = studio("""{
           cfg = config.services.supernote-nas-backup;
           agent = agent;
+          activation = config.system.activationScripts.extraActivation.text;
           textfiles = config.services.monitoring.nodeExporter.textfileDirectories;
         }""")
         cfg = got["cfg"]
@@ -179,9 +180,18 @@ class ModuleEval(unittest.TestCase):
         self.assertTrue(agent["LowPriorityIO"])
         self.assertEqual(10, agent["Nice"])
         self.assertEqual("org.nixos.supernote-nas-backup", agent["Label"])
-        self.assertEqual("/bin/bash", agent["ProgramArguments"][0])
+        self.assertEqual(["/usr/local/libexec/supernote-nas-backup/launcher"], agent["ProgramArguments"])
+        self.assertIn("/etc/supernote-nas-backup/run.sh", got["activation"])
+        self.assertIn("com.snowboardtechie.supernote-nas-backup-launcher", got["activation"])
+        self.assertIn("codesign", got["activation"])
         self.assertIn(cfg["metricsDir"], got["textfiles"])
         self.assertNotIn("SOURCE_DIR", agent["EnvironmentVariables"])
+
+        launcher_drv = studio('lib.findFirst (lib.hasInfix "supernote-nas-backup-launcher") null (builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text))')
+        self.assertIsNotNone(launcher_drv)
+        launcher_out = nix("build", "--no-link", "--print-out-paths", f"{launcher_drv}^*")
+        launcher_bin = Path(launcher_out.strip().splitlines()[-1]) / "bin" / "supernote-nas-backup-launcher"
+        self.assertTrue(launcher_bin.exists())
 
         with_source = studio("agent.EnvironmentVariables.SOURCE_DIR",
                              '{ services.supernote-nas-backup.sourceDir = "/Users/bryan/custom/Supernote"; }')
@@ -317,21 +327,25 @@ class BackupScript(unittest.TestCase):
 
         off_share = h.tmp / "off-share"
         off_share.mkdir()
-        link_dest = h.share / "Backups" / "supernote-link"
-        link_dest.parent.mkdir(parents=True, exist_ok=True)
-        link_dest.symlink_to(off_share)
-        sym_res = h.run("20261215T114511Z", DEST_DIR=str(link_dest))
+        link_parent = h.share / "BackupsLink"
+        link_parent.symlink_to(off_share)
+        sym_res = h.run("20261215T114511Z", DEST_DIR=str(link_parent / "supernote"))
         self.assertNotEqual(0, sym_res.returncode)
         self.assertIn("must not be a symlink", sym_res.stderr)
+        self.assertFalse((off_share / "supernote").exists(), "mkdir -p must not create dirs through a symlinked ancestor")
 
         if os.geteuid() != 0:
-            h.partner.chmod(0o000)
+            nested_parent = h.tmp / "tcc-parent"
+            nested_parent.mkdir()
+            nested_partner = nested_parent / "Data" / "Partner"
+            nested_partner.mkdir(parents=True)
+            nested_parent.chmod(0o000)
             try:
-                tcc_res = h.run("20261215T114512Z")
+                tcc_res = h.run("20261215T114512Z", PARTNER_ROOT=str(nested_partner))
                 self.assertNotEqual(0, tcc_res.returncode)
                 self.assertIn("Full Disk Access", tcc_res.stderr)
             finally:
-                h.partner.chmod(0o755)
+                nested_parent.chmod(0o755)
 
 
 if __name__ == "__main__":

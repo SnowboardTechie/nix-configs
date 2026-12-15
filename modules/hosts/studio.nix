@@ -192,7 +192,9 @@
     };
 
     # Nightly backup of macOS Supernote Partner synced notebooks/documents to the NAS.
-    # Requires macOS Full Disk Access on /bin/bash to read Partner's container.
+    # Preconditions: Supernote Partner installed & signed in on Studio, and one-time
+    # macOS Full Disk Access granted to /usr/local/libexec/supernote-nas-backup/launcher
+    # (never grant FDA to /bin/bash, which the Rex hosts share).
     services.supernote-nas-backup = {
       enable = true;
       mountPoint = "/Users/bryan/NAS/Bryan";

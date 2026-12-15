@@ -138,8 +138,18 @@ case "$DEST_DIR/" in *'/../'* | *'/./'* | *'//'*) fail "destination $DEST_DIR mu
 if [ -n "$SOURCE_DIR" ]; then
   [ -d "$SOURCE_DIR" ] && [ ! -L "$SOURCE_DIR" ] || fail "SOURCE_DIR is not a real directory: $SOURCE_DIR"
 else
-  [ -d "$PARTNER_ROOT" ] && [ ! -L "$PARTNER_ROOT" ] || fail "Supernote Partner directory not found at $PARTNER_ROOT"
-  ls "$PARTNER_ROOT" >/dev/null 2>&1 || fail "cannot read $PARTNER_ROOT (grant Full Disk Access to /bin/bash under Privacy & Security)"
+  if [ -L "$PARTNER_ROOT" ]; then
+    fail "Supernote Partner directory must not be a symlink: $PARTNER_ROOT"
+  elif ! err=$(ls "$PARTNER_ROOT" 2>&1 >/dev/null); then
+    case "$err" in
+      *"Operation not permitted"* | *"Permission denied"*)
+        fail "cannot read $PARTNER_ROOT (grant Full Disk Access to /usr/local/libexec/supernote-nas-backup/launcher under Privacy & Security; never grant FDA to /bin/bash)" ;;
+      *)
+        fail "Supernote Partner directory not found at $PARTNER_ROOT" ;;
+    esac
+  elif [ ! -d "$PARTNER_ROOT" ]; then
+    fail "Supernote Partner directory not found at $PARTNER_ROOT"
+  fi
   latest_path=""
   latest_mtime=-1
   for acct in "$PARTNER_ROOT"/*; do
@@ -194,6 +204,20 @@ EOF
 
 # --- publish ---------------------------------------------------------------
 stage="writing to the NAS"
+nearest_existing="$MOUNT_POINT"
+cur="$MOUNT_POINT"
+rel_dest=${DEST_DIR#"$MOUNT_POINT"/}
+IFS='/' read -r -a dest_parts <<<"$rel_dest"
+for seg in "${dest_parts[@]}"; do
+  cur="$cur/$seg"
+  [ ! -L "$cur" ] || fail "$cur must not be a symlink"
+  if [ -e "$cur" ]; then
+    nearest_existing="$cur"
+  fi
+done
+if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
+  [ "$(run stat -L -f %d "$nearest_existing" 2>/dev/null)" = "$mp_dev" ] || fail "$nearest_existing is not on the mounted share"
+fi
 run mkdir -p "$DEST_DIR" || fail "could not create $DEST_DIR"
 [ ! -L "$DEST_DIR" ] || fail "$DEST_DIR must not be a symlink"
 if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
