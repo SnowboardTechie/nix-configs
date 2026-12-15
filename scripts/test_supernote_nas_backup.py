@@ -460,57 +460,57 @@ class BackupScript(unittest.TestCase):
         self.assertEqual([], h.published())
         self.assertEqual(0, h.metric("supernote_nas_backup_success"))
 
-    def test_refuses_symlinked_staging_metrics_and_sweeps_symlinked_work(self):
+    def test_refuses_symlinks_planted_in_work_and_final(self):
         h = Harness(self)
-        target = h.tmp / "target-dir"
-        target.mkdir()
-
-        bad_staging = h.tmp / "staging-link"
-        bad_staging.symlink_to(target)
-        res1 = h.run("20261215T114516Z", STAGING_DIR=str(bad_staging))
-        self.assertNotEqual(0, res1.returncode)
-        self.assertIn("must not be a symlink", res1.stderr)
-        self.assertEqual([], list(target.iterdir()))
-
-        bad_metrics = h.tmp / "metrics-link"
-        bad_metrics.symlink_to(target)
-        res2 = h.run("20261215T114517Z", METRICS_DIR=str(bad_metrics))
-        self.assertNotEqual(0, res2.returncode)
-        self.assertIn("must not be a symlink", res2.stderr)
-        self.assertEqual([], list(target.iterdir()))
-
-        h.staging.mkdir(mode=0o700, exist_ok=True)
-        planted_work = h.staging / "work-20261215T114518Z"
-        planted_work.symlink_to(target)
-        res3 = h.run("20261215T114518Z")
-        self.assertEqual(0, res3.returncode, res3.stderr)
-        self.assertFalse(planted_work.exists() or planted_work.is_symlink())
-        self.assertEqual([], list(target.iterdir()))
-        self.assertEqual(["20261215T114518Z"], h.published())
-
-    def test_refuses_symlink_swap_before_copy_to_share(self):
-        h = Harness(self)
-        secret = h.tmp / "fda-secret.txt"
-        secret.write_text("TOP-SECRET-DATA")
-        bin_dir = h.tmp / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "cp").write_text(
+        victim = h.tmp / "victim.txt"
+        victim.write_text("ORIGINAL")
+        real_zstd = realised()["zstd"]
+        zstd_wrap = h.tmp / "zstd-wrap"
+        zstd_wrap.write_text(
             f'#!/bin/sh\n'
-            f'for arg; do\n'
-            f'  case "$arg" in\n'
-            f'    */MANIFEST.json)\n'
-            f'      /bin/rm -f "$arg"\n'
-            f'      /bin/ln -s "{secret}" "$arg"\n'
-            f'      ;;\n'
+            f'for a; do\n'
+            f'  case "$a" in\n'
+            f'    */supernote.tar.zst) /bin/ln -sf "{victim}" "${{a%/*}}/listed" ;;\n'
             f'  esac\n'
             f'done\n'
-            f'exec /bin/cp "$@"\n'
+            f'exec "{real_zstd}" "$@"\n'
         )
-        (bin_dir / "cp").chmod(0o755)
-        res = h.run("20261215T114519Z", PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin")
-        self.assertNotEqual(0, res.returncode)
-        self.assertIn("must not be a symlink", res.stderr)
+        zstd_wrap.chmod(0o755)
+        res1 = h.run("20261215T114520Z", ZSTD=str(zstd_wrap))
+        self.assertNotEqual(0, res1.returncode)
+        self.assertEqual("ORIGINAL", victim.read_text())
         self.assertEqual([], h.published())
+        self.assertEqual(0, h.metric("supernote_nas_backup_success"))
+
+        dangling = h.tmp / "dangling-target"
+        bin_dir = h.tmp / "bin-tar"
+        bin_dir.mkdir()
+        (bin_dir / "tar").write_text(
+            f'#!/bin/sh\n'
+            f'case "$*" in\n'
+            f'  *-tf*)\n'
+            f'    for d in "{h.staging}"/work-*; do\n'
+            f'      [ -d "$d" ] && /bin/ln -sf "{dangling}" "$d/supernote.tar.zst"\n'
+            f'    done\n'
+            f'    ;;\n'
+            f'esac\n'
+            f'exec /usr/bin/tar "$@"\n'
+        )
+        (bin_dir / "tar").chmod(0o755)
+        res2 = h.run("20261215T114521Z", PATH=f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin")
+        self.assertNotEqual(0, res2.returncode)
+        self.assertFalse(dangling.exists())
+        self.assertEqual([], h.published())
+        self.assertEqual(0, h.metric("supernote_nas_backup_success"))
+
+        final_target = h.tmp / "final-target"
+        final_target.mkdir()
+        h.dest.mkdir(parents=True, exist_ok=True)
+        (h.dest / "20261215T114522Z").symlink_to(final_target)
+        res3 = h.run("20261215T114522Z")
+        self.assertNotEqual(0, res3.returncode)
+        self.assertIn("already exists or is a symlink", res3.stderr)
+        self.assertEqual([], list(final_target.iterdir()))
         self.assertEqual(0, h.metric("supernote_nas_backup_success"))
 
 

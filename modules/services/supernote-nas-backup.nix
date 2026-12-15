@@ -248,18 +248,18 @@
               /usr/sbin/chown root:wheel "${launcherStamp}.tmp"
               /bin/chmod 0644 "${launcherStamp}.tmp"
               /bin/mv -f "${launcherStamp}.tmp" "${launcherStamp}"
+              snb_uid=$(/usr/bin/id -u ${lib.escapeShellArg config.system.primaryUser} 2>/dev/null || true)
+              if [ -n "$snb_uid" ]; then
+                /bin/launchctl bootout "gui/$snb_uid/org.nixos.supernote-nas-backup" >/dev/null 2>&1 || true
+                snb_waited=0
+                while /bin/launchctl print "gui/$snb_uid/org.nixos.supernote-nas-backup" >/dev/null 2>&1; do
+                  [ "$snb_waited" -ge 140 ] && break
+                  /bin/sleep 0.5
+                  snb_waited=$((snb_waited + 1))
+                done
+              fi
+              /bin/rm -f ${lib.escapeShellArg "${homeDir}/Library/LaunchAgents/org.nixos.supernote-nas-backup.plist"}
               if [ "$snb_existed" -eq 1 ]; then
-                snb_uid=$(/usr/bin/id -u ${lib.escapeShellArg config.system.primaryUser} 2>/dev/null || true)
-                if [ -n "$snb_uid" ]; then
-                  /bin/launchctl bootout "gui/$snb_uid/org.nixos.supernote-nas-backup" >/dev/null 2>&1 || true
-                  snb_waited=0
-                  while /bin/launchctl print "gui/$snb_uid/org.nixos.supernote-nas-backup" >/dev/null 2>&1; do
-                    [ "$snb_waited" -ge 140 ] && break
-                    /bin/sleep 0.5
-                    snb_waited=$((snb_waited + 1))
-                  done
-                fi
-                /bin/rm -f ${lib.escapeShellArg "${homeDir}/Library/LaunchAgents/org.nixos.supernote-nas-backup.plist"}
                 echo "WARNING: supernote-nas-backup launcher updated at ${launcherPath}; re-grant Full Disk Access if backups report Operation not permitted." >&2
               fi
             fi

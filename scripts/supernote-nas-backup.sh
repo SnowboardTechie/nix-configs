@@ -5,6 +5,7 @@
 # Auto-discovers `<PARTNER_ROOT>/*/Supernote`, verifies and publishes
 # `supernote.tar.zst` to the NAS under `$TIMEOUT`, and prunes old snapshots past KEEP.
 set -euo pipefail
+set -C
 umask 077
 
 PARTNER_ROOT=${PARTNER_ROOT:-"$HOME/Library/Containers/com.ratta.supernote/Data/Library/Application Support/com.ratta.supernote"}
@@ -61,31 +62,16 @@ ensure_local_dir() {
   case "$target/" in
     *'/../'* | *'/./'* | *'//'*) log "ERROR: path must be plain: $target" >&2; return 1 ;;
   esac
-  if [ -n "${HOME:-}" ]; then
-    case "$target" in
-      "$HOME")
-        if [ -L "$HOME" ] || [ ! -d "$HOME" ]; then
-          log "ERROR: $HOME must not be a symlink" >&2
-          return 1
-        fi
-        return 0
-        ;;
-      "$HOME"/?*)
-        if [ -L "$HOME" ] || [ ! -d "$HOME" ]; then
-          log "ERROR: $HOME must not be a symlink" >&2
-          return 1
-        fi
-        cur="$HOME"
-        rel=${target#"$HOME"/}
-        ;;
-      *)
-        cur=""
-        rel=${target#/}
-        ;;
-    esac
-  else
-    cur=""
-    rel=${target#/}
+  cur=""
+  rel=${target#/}
+  if [ -n "${HOME:-}" ] && { [ "$target" = "$HOME" ] || [[ "$target" == "$HOME"/?* ]]; }; then
+    if [ -L "$HOME" ] || [ ! -d "$HOME" ]; then
+      log "ERROR: $HOME must not be a symlink" >&2
+      return 1
+    fi
+    [ "$target" = "$HOME" ] && return 0
+    cur="$HOME"
+    rel=${target#"$HOME"/}
   fi
   rest=$rel
   while [ -n "$rest" ]; do
@@ -123,29 +109,31 @@ write_metrics() {
   last_success=$(previous_success)
   [ "$success" = 1 ] && last_success=$now
   ensure_local_dir "$METRICS_DIR" 755 || return 1
-  tmp_prom=$(mktemp "$METRICS_DIR/.supernote-nas-backup.prom.XXXXXX") || return 1
-  if ! {
-    echo "# HELP supernote_nas_backup_success Whether the last Supernote Partner backup run published an archive to the NAS."
-    echo "# TYPE supernote_nas_backup_success gauge"
-    echo "supernote_nas_backup_success $success"
-    echo "# HELP supernote_nas_backup_last_run_timestamp_seconds When the Supernote Partner backup last finished, successful or not."
-    echo "# TYPE supernote_nas_backup_last_run_timestamp_seconds gauge"
-    echo "supernote_nas_backup_last_run_timestamp_seconds $now"
-    if [ -n "$last_success" ]; then
-      echo "# HELP supernote_nas_backup_last_success_timestamp_seconds When a Supernote Partner backup was last published to the NAS."
-      echo "# TYPE supernote_nas_backup_last_success_timestamp_seconds gauge"
-      echo "supernote_nas_backup_last_success_timestamp_seconds $last_success"
-    fi
-    if [ "$success" = 1 ]; then
-      echo "# HELP supernote_nas_backup_archive_bytes Size of the last published archive."
-      echo "# TYPE supernote_nas_backup_archive_bytes gauge"
-      echo "supernote_nas_backup_archive_bytes $archive_bytes"
-    fi
-  } > "$tmp_prom"; then
+  tmp_prom="$METRICS_DIR/.supernote-nas-backup.prom.$$.$RANDOM"
+  if ! (
+    umask 022
+    {
+      echo "# HELP supernote_nas_backup_success Whether the last Supernote Partner backup run published an archive to the NAS."
+      echo "# TYPE supernote_nas_backup_success gauge"
+      echo "supernote_nas_backup_success $success"
+      echo "# HELP supernote_nas_backup_last_run_timestamp_seconds When the Supernote Partner backup last finished, successful or not."
+      echo "# TYPE supernote_nas_backup_last_run_timestamp_seconds gauge"
+      echo "supernote_nas_backup_last_run_timestamp_seconds $now"
+      if [ -n "$last_success" ]; then
+        echo "# HELP supernote_nas_backup_last_success_timestamp_seconds When a Supernote Partner backup was last published to the NAS."
+        echo "# TYPE supernote_nas_backup_last_success_timestamp_seconds gauge"
+        echo "supernote_nas_backup_last_success_timestamp_seconds $last_success"
+      fi
+      if [ "$success" = 1 ]; then
+        echo "# HELP supernote_nas_backup_archive_bytes Size of the last published archive."
+        echo "# TYPE supernote_nas_backup_archive_bytes gauge"
+        echo "supernote_nas_backup_archive_bytes $archive_bytes"
+      fi
+    } > "$tmp_prom"
+  ); then
     rm -f "$tmp_prom"
     return 1
   fi
-  chmod 644 "$tmp_prom" || { rm -f "$tmp_prom"; return 1; }
   if ! mv -f "$tmp_prom" "$METRICS_FILE"; then
     rm -f "$tmp_prom"
     return 1
@@ -174,7 +162,6 @@ trap 'exit 130' HUP INT
 # --- lock ------------------------------------------------------------------
 ensure_local_dir "$STAGING_DIR" 700 || fail "unsafe staging directory $STAGING_DIR"
 ensure_local_dir "$METRICS_DIR" 755 || fail "unsafe metrics directory $METRICS_DIR"
-[ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
   holder=""
@@ -193,7 +180,7 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
 [ ! -L "$LOCK_DIR/pid" ] || fail "lock pid must not be a symlink: $LOCK_DIR/pid"
-( set -C; echo $$ > "$LOCK_DIR/pid" ) || fail "could not write lock pid at $LOCK_DIR/pid"
+echo $$ > "$LOCK_DIR/pid" || fail "could not write lock pid at $LOCK_DIR/pid"
 locked=1
 shopt -s nullglob
 for stale in "$STAGING_DIR"/work-*; do
@@ -265,17 +252,24 @@ WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create 
 [ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
 work_made=1
 stage="creating compressed archive"
-tar -C "$source_dir" -cf "$WORK/members.tar" --exclude '.DS_Store' --exclude '*.tmp' . \
+tar -C "$source_dir" -cf - --exclude '.DS_Store' --exclude '*.tmp' . > "$WORK/members.tar" \
   || fail "archiving $source_dir failed"
-tar -tf "$WORK/members.tar" | grep -v '/$' | LC_ALL=C sort > "$WORK/members" \
+[ -f "$WORK/members.tar" ] && [ ! -L "$WORK/members.tar" ] || fail "archive input must be a regular file: $WORK/members.tar"
+tar -tf - < "$WORK/members.tar" | grep -v '/$' | LC_ALL=C sort > "$WORK/members" \
   || fail "listing archive members failed"
+[ -f "$WORK/members" ] && [ ! -L "$WORK/members" ] || fail "member list must be a regular file: $WORK/members"
 files=$(wc -l < "$WORK/members" | tr -d ' ')
-"$ZSTD" -q -T0 --rm "$WORK/members.tar" -o "$WORK/$ARCHIVE" || fail "zstd compression failed"
+[ -f "$WORK/members.tar" ] && [ ! -L "$WORK/members.tar" ] || fail "archive input must be a regular file: $WORK/members.tar"
+"$ZSTD" -q -T0 -c "$WORK/members.tar" > "$WORK/$ARCHIVE" || fail "zstd compression failed"
+rm -f "$WORK/members.tar"
 
 stage="verifying archive"
+[ -f "$WORK/$ARCHIVE" ] && [ ! -L "$WORK/$ARCHIVE" ] || fail "archive must be a regular file: $WORK/$ARCHIVE"
 "$ZSTD" -t -q "$WORK/$ARCHIVE" || fail "zstd integrity check failed"
 "$ZSTD" -d -q -c "$WORK/$ARCHIVE" | tar -tf - | grep -v '/$' | LC_ALL=C sort > "$WORK/listed" \
   || fail "reading back $ARCHIVE failed"
+[ -f "$WORK/members" ] && [ ! -L "$WORK/members" ] && [ -f "$WORK/listed" ] && [ ! -L "$WORK/listed" ] \
+  || fail "verification list must be a regular file"
 cmp -s "$WORK/members" "$WORK/listed" \
   || fail "verified member list differs from source ($files files expected)"
 
@@ -283,12 +277,9 @@ cmp -s "$WORK/members" "$WORK/listed" \
 archive_sha=$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')
 archive_bytes=$(stat -f %z "$WORK/$ARCHIVE")
 [ ! -L "$WORK/MANIFEST.json" ] && [ ! -e "$WORK/MANIFEST.json" ] || fail "unexpected pre-existing manifest: $WORK/MANIFEST.json"
-(
-  set -C
-  cat > "$WORK/MANIFEST.json" <<EOF
+cat > "$WORK/MANIFEST.json" <<EOF || fail "could not write $WORK/MANIFEST.json"
 {"stamp": "$STAMP", "host": "$(json_escape "$(hostname -s)")", "source": "$(json_escape "$source_dir")", "archive": "$ARCHIVE", "sha256": "$archive_sha", "bytes": $archive_bytes, "files": $files, "format": "tar, zstd"}
 EOF
-) || fail "could not write $WORK/MANIFEST.json"
 [ -f "$WORK/MANIFEST.json" ] && [ ! -L "$WORK/MANIFEST.json" ] || fail "manifest must be a regular file: $WORK/MANIFEST.json"
 manifest_sha=$(shasum -a 256 "$WORK/MANIFEST.json" | awk '{print $1}')
 
@@ -333,6 +324,9 @@ for f in "$ARCHIVE" MANIFEST.json; do
   [ "$want" = "$got" ] || fail "checksum mismatch on the NAS copy of $f"
 done
 stage="publishing"
+if share_test -L "$FINAL" || share_test -e "$FINAL"; then
+  fail "destination snapshot already exists or is a symlink: $FINAL"
+fi
 run mv "$PARTIAL" "$FINAL" || fail "could not rename $PARTIAL to $FINAL"
 published=1
 log "Published $FINAL ($files files, $archive_bytes bytes from $source_dir)."
