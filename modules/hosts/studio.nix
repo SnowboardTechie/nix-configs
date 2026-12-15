@@ -192,13 +192,11 @@
     };
 
     # Nightly backup of macOS Supernote Partner synced notebooks/documents to the NAS.
+    # Requires macOS Full Disk Access on /bin/bash to read Partner's container.
     services.supernote-nas-backup = {
       enable = true;
       mountPoint = "/Users/bryan/NAS/Bryan";
       destDir = "/Users/bryan/NAS/Bryan/Backups/supernote";
-      hour = 3;
-      minute = 45;
-      keep = 14;
     };
 
     # Nightly copy of Bryan's Hermes state (disabled with Bryan's Hermes

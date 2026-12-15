@@ -37,6 +37,7 @@ PARTIAL="$DEST_DIR/.partial-$STAMP"
 FINAL="$DEST_DIR/$STAMP"
 stage="starting"
 locked=0
+work_made=0
 published=0
 partial_made=0
 archive_bytes=0
@@ -83,7 +84,7 @@ write_metrics() {
 on_exit() {
   local code=$?
   trap - EXIT
-  rm -rf "$WORK"
+  [ "$work_made" -eq 1 ] && rm -rf "$WORK"
   if [ "$code" -ne 0 ] && [ "$published" -eq 0 ] && [ "$partial_made" -eq 1 ]; then
     run rm -rf "$PARTIAL" 2>/dev/null || true
   fi
@@ -138,18 +139,16 @@ if [ -n "$SOURCE_DIR" ]; then
   [ -d "$SOURCE_DIR" ] && [ ! -L "$SOURCE_DIR" ] || fail "SOURCE_DIR is not a real directory: $SOURCE_DIR"
 else
   [ -d "$PARTNER_ROOT" ] && [ ! -L "$PARTNER_ROOT" ] || fail "Supernote Partner directory not found at $PARTNER_ROOT"
+  ls "$PARTNER_ROOT" >/dev/null 2>&1 || fail "cannot read $PARTNER_ROOT (grant Full Disk Access to /bin/bash under Privacy & Security)"
   latest_path=""
   latest_mtime=-1
   for acct in "$PARTNER_ROOT"/*; do
     [ -d "$acct" ] && [ ! -L "$acct" ] || continue
     cand="$acct/Supernote"
     [ -d "$cand" ] && [ ! -L "$cand" ] || continue
-    # Prefer the account whose directory tree has the newest mtime.
-    mtime=$(stat -f %m "$cand" 2>/dev/null || echo 0)
-    if [ -d "$cand/Note" ] && [ ! -L "$cand/Note" ]; then
-      newest_note=$(find "$cand/Note" -type f -name '*.note' -exec stat -f %m {} + 2>/dev/null | sort -nr | head -n 1 || true)
-      [ -n "$newest_note" ] && mtime="$newest_note"
-    fi
+    # Pick the account with the newest synced regular file; skip empty accounts.
+    mtime=$(find "$cand" -type f ! -name '.DS_Store' ! -name '*.tmp' -exec stat -f %m {} + 2>/dev/null | sort -nr | head -n 1 || true)
+    [ -n "$mtime" ] || continue
     if [ "$mtime" -gt "$latest_mtime" ]; then
       latest_mtime=$mtime
       latest_path=$cand
@@ -171,6 +170,7 @@ fi
 
 # --- archive and verify on local disk --------------------------------------
 mkdir -p "$WORK"
+work_made=1
 stage="creating compressed archive"
 tar -C "$SOURCE_DIR" -cf "$WORK/members.tar" --exclude '.DS_Store' --exclude '*.tmp' . \
   || fail "archiving $SOURCE_DIR failed"
@@ -195,6 +195,10 @@ EOF
 # --- publish ---------------------------------------------------------------
 stage="writing to the NAS"
 run mkdir -p "$DEST_DIR" || fail "could not create $DEST_DIR"
+[ ! -L "$DEST_DIR" ] || fail "$DEST_DIR must not be a symlink"
+if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
+  [ "$(run stat -L -f %d "$DEST_DIR" 2>/dev/null)" = "$mp_dev" ] || fail "$DEST_DIR is not on the mounted share"
+fi
 run mkdir "$PARTIAL" || fail "could not create $PARTIAL"
 partial_made=1
 run cp "$WORK/$ARCHIVE" "$WORK/MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"

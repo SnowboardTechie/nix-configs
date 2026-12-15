@@ -76,7 +76,6 @@ class Harness:
     """Stand-in Partner folder, SMB mount table, share, staging, and metrics."""
 
     def __init__(self, test: unittest.TestCase):
-        self.test = test
         self.tmp = Path(tempfile.mkdtemp())
         test.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
         test.addCleanup(subprocess.run, ["chmod", "-R", "u+w", str(self.tmp)])
@@ -180,6 +179,7 @@ class ModuleEval(unittest.TestCase):
         self.assertTrue(agent["LowPriorityIO"])
         self.assertEqual(10, agent["Nice"])
         self.assertEqual("org.nixos.supernote-nas-backup", agent["Label"])
+        self.assertEqual("/bin/bash", agent["ProgramArguments"][0])
         self.assertIn(cfg["metricsDir"], got["textfiles"])
         self.assertNotIn("SOURCE_DIR", agent["EnvironmentVariables"])
 
@@ -286,12 +286,16 @@ class BackupScript(unittest.TestCase):
         h = Harness(self)
         h.staging.mkdir(mode=0o700)
         (h.staging / "lock").mkdir()
+        active_work = h.staging / "work-20261215T114500Z"
+        active_work.mkdir()
+        (active_work / "in-progress").write_text("busy")
         holder = subprocess.Popen(["sleep", "30"])
         self.addCleanup(holder.kill)
         (h.staging / "lock" / "pid").write_text(str(holder.pid))
-        skipped = h.run()
+        skipped = h.run("20261215T114500Z")
         self.assertEqual(0, skipped.returncode)
         self.assertIn("is running; skipping", skipped.stdout)
+        self.assertTrue(active_work.exists(), "skipping run must not delete active work dir")
         self.assertEqual([], h.published())
 
         holder.kill()
@@ -300,6 +304,34 @@ class BackupScript(unittest.TestCase):
         recovered = h.run("20261215T114505Z")
         self.assertEqual(0, recovered.returncode, recovered.stderr)
         self.assertEqual(["20261215T114505Z"], h.published())
+
+    def test_skips_newer_empty_account_and_refuses_symlink_dest_and_unreadable_partner(self):
+        h = Harness(self)
+        empty_newer = h.partner / "acct-empty" / "Supernote" / "Note"
+        empty_newer.mkdir(parents=True)
+        os.utime(empty_newer.parent, (2_000_000_000, 2_000_000_000))
+        res = h.run("20261215T114510Z")
+        self.assertEqual(0, res.returncode, res.stderr)
+        manifest = json.loads((h.dest / "20261215T114510Z" / "MANIFEST.json").read_text())
+        self.assertIn("acct-1/Supernote", manifest["source"])
+
+        off_share = h.tmp / "off-share"
+        off_share.mkdir()
+        link_dest = h.share / "Backups" / "supernote-link"
+        link_dest.parent.mkdir(parents=True, exist_ok=True)
+        link_dest.symlink_to(off_share)
+        sym_res = h.run("20261215T114511Z", DEST_DIR=str(link_dest))
+        self.assertNotEqual(0, sym_res.returncode)
+        self.assertIn("must not be a symlink", sym_res.stderr)
+
+        if os.geteuid() != 0:
+            h.partner.chmod(0o000)
+            try:
+                tcc_res = h.run("20261215T114512Z")
+                self.assertNotEqual(0, tcc_res.returncode)
+                self.assertIn("Full Disk Access", tcc_res.stderr)
+            finally:
+                h.partner.chmod(0o755)
 
 
 if __name__ == "__main__":

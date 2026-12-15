@@ -1,13 +1,5 @@
 # Nightly backup of macOS Supernote Partner's synced Supernote folder to an SMB
-# share on the NAS.
-#
-# Runs scripts/supernote-nas-backup.sh from a user LaunchAgent. It resolves
-# `sourceDir` (or auto-discovers `*/Supernote` inside `partnerRoot`), packs it
-# into `supernote.tar.zst`, checks `zstd -t` and `tar -tf` on local disk, writes
-# atomically to `.partial-<stamp>` on the NAS, checks SHA-256 readback, renames
-# to `<stamp>`, and keeps the newest `keep` backups. Failures reach Prometheus
-# via a textfile metric (SupernoteNasBackupFailed, SupernoteNasBackupOverdue,
-# SupernoteNasBackupMissing) on hosts with the monitoring module.
+# share on the NAS (`scripts/supernote-nas-backup.sh`).
 { inputs, ... }:
 {
   flake.modules.darwin.supernote-nas-backup = { pkgs, config, lib, options, ... }:
@@ -133,7 +125,8 @@
 
           launchd.user.agents.supernote-nas-backup.serviceConfig = {
             Label = "org.nixos.supernote-nas-backup";
-            ProgramArguments = [ "${script}" ];
+            # Invoke through stable /bin/bash so a one-time macOS Full Disk Access grant survives nixpkgs bash bumps.
+            ProgramArguments = [ "/bin/bash" "${script}" ];
             StartCalendarInterval = [{ Hour = cfg.hour; Minute = cfg.minute; }];
             EnvironmentVariables = {
               HOME = homeDir;
