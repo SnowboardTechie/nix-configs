@@ -4,7 +4,7 @@
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
 # watchdog, smb-mount, syncthing, iCloud backup, Artifact Shelf, SGG Rex host,
-# Studio Ops Rex host, Planning Rex host
+# Studio Ops Rex host, Planning Rex host, Manta bridge
 # (Dashy retired in favor of `studio-rex`, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
 # (oMLX imported for an isolated GLM-5.3-Flash trial; disabled until commissioning.)
@@ -14,7 +14,7 @@
 # Host-specific: Media server tools (cloudflared, etc.)
 { inputs, ... }:
 {
-  flake.modules.darwin.studio = { config, lib, ... }: {
+  flake.modules.darwin.studio = { config, lib, pkgs, ... }: {
     imports = with inputs.self.modules.darwin; [
       # Base features
       fonts
@@ -49,6 +49,7 @@
       sgg-rex
       studio-rex
       planning-rex
+      manta-bridge
       omlx
     ];
 
@@ -68,6 +69,10 @@
 
     # Add Homebrew to system PATH
     environment.systemPath = [ "/opt/homebrew/bin" ];
+
+    # `adb`, for sideloading Tailscale and the `.snplg` plugin onto the
+    # Supernote Manta over USB-C (the Manta bridge plan, 2026-12-14).
+    environment.systemPackages = [ pkgs.android-tools ];
 
     # === Enable Services ===
 
@@ -476,6 +481,21 @@
       # Free tailnet HTTPS port (2026-11-01 Serve held 443, 8790, 9090, 9120,
       # 10443, 11434, 12345 and 33000; nothing listened on 8791).
       tailscaleHttpsPort = 8791;
+    };
+
+    # Manta bridge (durable-pi-workspace `workspaces/manta/`; plan
+    # vault/2026-12-14-supernote-manta-studio-bridge-plan.md): the Supernote
+    # Manta plugin's Studio service, `org.nixos.pi-durable-manta-bridge` on
+    # Nix's Node from the deployment checkout, loopback 8794, published
+    # tailnet-only over HTTPS on the same port. 8794 was unused across
+    # modules/ and durable-pi-workspace on 2026-12-14. It exits 1 until
+    # ~/.config/pi-durable/manta-bridge.json and the 0600
+    # ~/.secrets/pi-durable/manta-bridge.env exist; launchd retries. Its
+    # `Manta Bridge` probe reads `manta_bridge_ready 1` from /metrics.
+    services.manta-bridge = {
+      enable = true;
+      port = 8794;
+      tailscaleHttpsPort = 8794;
     };
 
     # Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665).

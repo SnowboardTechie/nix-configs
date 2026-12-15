@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Studio's monitoring, Open WebUI, Ollama and Artifact Shelf listeners stay off the LAN.
+"""Studio's monitoring, Open WebUI, Ollama, Artifact Shelf and Manta bridge listeners stay off the LAN.
 
 Every listener binds 127.0.0.1 except Alloy's syslog receiver (UDP 1514, for
-Unraid). Grafana, Prometheus, the Alloy UI and the Artifact Shelf are published
-tailnet-only over HTTPS through Tailscale Serve on their own port numbers;
-Dashy (:8088/:8089) is retired on Studio in favor of `studio-rex` (#642).
+Unraid). Grafana, Prometheus, the Alloy UI, the Artifact Shelf and the Manta
+bridge are published tailnet-only over HTTPS through Tailscale Serve on their
+own port numbers; Dashy (:8088/:8089) is retired on Studio in favor of `studio-rex` (#642).
 """
 import json
 import subprocess
@@ -224,6 +224,31 @@ class ArtifactShelfListenerTests(unittest.TestCase):
         self.assertIn(
             ("Artifact Shelf", f"https://{TAILNET_HOST}:8092/", "Artifact Shelf"),
             [(link["title"], link["url"], link["statusName"]) for link in links],
+        )
+
+
+class MantaBridgeListenerTests(unittest.TestCase):
+    def test_bridge_is_served_tailnet_only_on_its_own_port(self):
+        script = activation()
+        block = script[script.index("# === manta-bridge: bridge via Tailscale Serve ===") :]
+        block = block[: block.index("fi\n")]
+        self.assertIn("--https=8794", block)
+        self.assertIn("http://127.0.0.1:8794;", block)
+        self.assertNotIn("funnel", block)
+
+    def test_bridge_gets_no_firewall_rule(self):
+        script = activation()
+        node = program_arguments("user.agents", "manta-bridge")[0]
+        firewall_lines = [line for line in script.splitlines() if "socketfilterfw" in line]
+        self.assertFalse([line for line in firewall_lines if "manta" in line])
+        # Nix's slim Node gets an exception only for the pi-durable gateway
+        # proxies; the bridge adds none of its own.
+        self.assertLessEqual(sum(1 for line in firewall_lines if node in line and "--add" in line), 1)
+
+    def test_bridge_probe_reads_loopback_metrics(self):
+        self.assertEqual(
+            {"url": "http://127.0.0.1:8794/metrics", "bodyMatches": "(?m)^manta_bridge_ready 1$", "timeout": "5s"},
+            nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Manta Bridge"'),
         )
 
 

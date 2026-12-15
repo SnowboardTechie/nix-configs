@@ -52,6 +52,9 @@ STUDIO_PROBES = {
     "Planning": ("http://127.0.0.1:8792/metrics",
                  "# HELP pi_planning_up x\n# TYPE pi_planning_up gauge\npi_planning_up 1\n"
                  "pi_planning_streams 0\n"),
+    "Manta Bridge": ("http://127.0.0.1:8794/metrics",
+                     "# HELP manta_bridge_ready x\n# TYPE manta_bridge_ready gauge\nmanta_bridge_ready 1\n"
+                     "manta_bridge_requests_total 3\n"),
 }
 
 # A 200 with the wrong content: what the Hermes watchdog's content checks caught.
@@ -79,6 +82,9 @@ WRONG_BODIES = {
     "Plex": "<html><title>502 Bad Gateway</title></html>",
     "Planning": "# HELP pi_planning_up x\npi_planning_up 0\n",
     "Planning, other gauge": "pi_planning_up 10\n",
+    # Not ready (config, token or grant missing), or only another gauge's prefix.
+    "Manta Bridge": "# HELP manta_bridge_ready x\nmanta_bridge_ready 0\n",
+    "Manta Bridge, other gauge": "manta_bridge_ready 10\n",
 }
 
 
@@ -168,6 +174,7 @@ class Wiring(unittest.TestCase):
             ("{ services.pi-durable.sampler.enable = lib.mkForce false; }", "Claude usage"),
             ("{ services.pi-durable.enable = lib.mkForce false; }", "SGG pre-review"),
             ("{ services.artifact-shelf.enable = lib.mkForce false; }", "Artifact Shelf"),
+            ("{ services.manta-bridge.enable = lib.mkForce false; }", "Manta Bridge"),
             ("{ services.pi-bots-voice.enable = lib.mkForce false; }", "Pi Bots Voice"),
             ("{ services.ollama.enable = lib.mkForce false; }", "Ollama"),
             ("{ services.open-webui.enable = lib.mkForce false; }", "Open WebUI"),
