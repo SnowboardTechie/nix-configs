@@ -191,10 +191,7 @@
       destDir = "/Users/bryan/NAS/Bryan/Backups/pi-bots";
     };
 
-    # Nightly backup of macOS Supernote Partner synced notebooks/documents to the NAS.
-    # Preconditions: Supernote Partner installed & signed in on Studio, and one-time
-    # macOS Full Disk Access granted to /usr/local/libexec/supernote-nas-backup/launcher
-    # (never grant FDA to /bin/bash, which the Rex hosts share).
+    # Nightly Supernote Partner backup; needs Partner signed in and FDA on the launcher (see services/AGENTS.md).
     services.supernote-nas-backup = {
       enable = true;
       mountPoint = "/Users/bryan/NAS/Bryan";

@@ -2,20 +2,12 @@
 # Nightly backup of macOS Supernote Partner's synced Supernote folder to the NAS
 # (services.supernote-nas-backup).
 #
-# Resolves SOURCE_DIR (explicit override) or auto-discovers
-# `<PARTNER_ROOT>/*/Supernote`, packs it into one zstd-compressed tar
-# (`supernote.tar.zst`) on local disk, verifies `zstd -t` and `tar -tf`, checks
-# SHA-256 readback from a `.partial-<stamp>` directory on the NAS, atomically
-# renames to `<stamp>`, and prunes stamp-named directories past KEEP.
-#
-# Refuses to write unless MOUNT_POINT is a live SMB mount (mount table plus
-# device-id check). Every share step runs under timeout. Writes Prometheus
-# textfile metrics to METRICS_DIR/supernote-nas-backup.prom.
+# Auto-discovers `<PARTNER_ROOT>/*/Supernote`, verifies and publishes
+# `supernote.tar.zst` to the NAS under `$TIMEOUT`, and prunes old snapshots past KEEP.
 set -euo pipefail
 umask 077
 
 PARTNER_ROOT=${PARTNER_ROOT:-"$HOME/Library/Containers/com.ratta.supernote/Data/Library/Application Support/com.ratta.supernote"}
-SOURCE_DIR=${SOURCE_DIR:-}
 MOUNT_POINT=${MOUNT_POINT:?MOUNT_POINT is required}
 DEST_DIR=${DEST_DIR:?DEST_DIR is required}
 STAGING_DIR=${STAGING_DIR:-"$HOME/.local/state/supernote-nas-backup"}
@@ -45,6 +37,14 @@ archive_bytes=0
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { stage="$1"; log "ERROR: $1" >&2; exit 1; }
 run() { "$TIMEOUT_CMD" -k 5 "$TIMEOUT" "$@"; }
+share_test() {
+  local rc=0
+  run /bin/test "$@" || rc=$?
+  case "$rc" in
+    0 | 1) return "$rc" ;;
+    *) fail "checking share path $2 timed out or failed (exit $rc)" ;;
+  esac
+}
 json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n'; }
 
 previous_success() {
@@ -135,38 +135,34 @@ case "$DEST_DIR" in
 esac
 case "$DEST_DIR/" in *'/../'* | *'/./'* | *'//'*) fail "destination $DEST_DIR must be a plain path" ;; esac
 
-if [ -n "$SOURCE_DIR" ]; then
-  [ -d "$SOURCE_DIR" ] && [ ! -L "$SOURCE_DIR" ] || fail "SOURCE_DIR is not a real directory: $SOURCE_DIR"
-else
-  if [ -L "$PARTNER_ROOT" ]; then
-    fail "Supernote Partner directory must not be a symlink: $PARTNER_ROOT"
-  elif ! err=$(ls "$PARTNER_ROOT" 2>&1 >/dev/null); then
-    case "$err" in
-      *"Operation not permitted"* | *"Permission denied"*)
-        fail "cannot read $PARTNER_ROOT (grant Full Disk Access to /usr/local/libexec/supernote-nas-backup/launcher under Privacy & Security; never grant FDA to /bin/bash)" ;;
-      *)
-        fail "Supernote Partner directory not found at $PARTNER_ROOT" ;;
-    esac
-  elif [ ! -d "$PARTNER_ROOT" ]; then
-    fail "Supernote Partner directory not found at $PARTNER_ROOT"
-  fi
-  latest_path=""
-  latest_mtime=-1
-  for acct in "$PARTNER_ROOT"/*; do
-    [ -d "$acct" ] && [ ! -L "$acct" ] || continue
-    cand="$acct/Supernote"
-    [ -d "$cand" ] && [ ! -L "$cand" ] || continue
-    # Pick the account with the newest synced regular file; skip empty accounts.
-    mtime=$(find "$cand" -type f ! -name '.DS_Store' ! -name '*.tmp' -exec stat -f %m {} + 2>/dev/null | sort -nr | head -n 1 || true)
-    [ -n "$mtime" ] || continue
-    if [ "$mtime" -gt "$latest_mtime" ]; then
-      latest_mtime=$mtime
-      latest_path=$cand
-    fi
-  done
-  [ -n "$latest_path" ] || fail "no synced Supernote folder found under $PARTNER_ROOT"
-  SOURCE_DIR=$latest_path
+if [ -L "$PARTNER_ROOT" ]; then
+  fail "Supernote Partner directory must not be a symlink: $PARTNER_ROOT"
+elif ! err=$(ls "$PARTNER_ROOT" 2>&1 >/dev/null); then
+  case "$err" in
+    *"Operation not permitted"* | *"Permission denied"*)
+      fail "cannot read $PARTNER_ROOT (grant Full Disk Access to /usr/local/libexec/supernote-nas-backup/launcher under Privacy & Security; never grant FDA to /bin/bash)" ;;
+    *)
+      fail "Supernote Partner directory not found at $PARTNER_ROOT" ;;
+  esac
+elif [ ! -d "$PARTNER_ROOT" ]; then
+  fail "Supernote Partner directory not found at $PARTNER_ROOT"
 fi
+latest_path=""
+latest_mtime=-1
+for acct in "$PARTNER_ROOT"/*; do
+  [ -d "$acct" ] && [ ! -L "$acct" ] || continue
+  cand="$acct/Supernote"
+  [ -d "$cand" ] && [ ! -L "$cand" ] || continue
+  # Pick the account with the newest synced regular file; skip empty accounts.
+  mtime=$(find "$cand" -type f ! -name '.DS_Store' ! -name '*.tmp' -exec stat -f %m {} + 2>/dev/null | sort -nr | head -n 1 || true)
+  [ -n "$mtime" ] || continue
+  if [ "$mtime" -gt "$latest_mtime" ]; then
+    latest_mtime=$mtime
+    latest_path=$cand
+  fi
+done
+[ -n "$latest_path" ] || fail "no synced Supernote folder found under $PARTNER_ROOT"
+source_dir=$latest_path
 
 stage="checking the share is mounted"
 mount_table=$("$MOUNT_CMD") || fail "could not read the mount table"
@@ -182,8 +178,8 @@ fi
 mkdir -p "$WORK"
 work_made=1
 stage="creating compressed archive"
-tar -C "$SOURCE_DIR" -cf "$WORK/members.tar" --exclude '.DS_Store' --exclude '*.tmp' . \
-  || fail "archiving $SOURCE_DIR failed"
+tar -C "$source_dir" -cf "$WORK/members.tar" --exclude '.DS_Store' --exclude '*.tmp' . \
+  || fail "archiving $source_dir failed"
 tar -tf "$WORK/members.tar" | grep -v '/$' | LC_ALL=C sort > "$WORK/members" \
   || fail "listing archive members failed"
 files=$(wc -l < "$WORK/members" | tr -d ' ')
@@ -199,7 +195,7 @@ cmp -s "$WORK/members" "$WORK/listed" \
 sha=$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')
 archive_bytes=$(stat -f %z "$WORK/$ARCHIVE")
 cat > "$WORK/MANIFEST.json" <<EOF
-{"stamp": "$STAMP", "host": "$(json_escape "$(hostname -s)")", "source": "$(json_escape "$SOURCE_DIR")", "archive": "$ARCHIVE", "sha256": "$sha", "bytes": $archive_bytes, "files": $files, "format": "tar, zstd"}
+{"stamp": "$STAMP", "host": "$(json_escape "$(hostname -s)")", "source": "$(json_escape "$source_dir")", "archive": "$ARCHIVE", "sha256": "$sha", "bytes": $archive_bytes, "files": $files, "format": "tar, zstd"}
 EOF
 
 # --- publish ---------------------------------------------------------------
@@ -210,8 +206,10 @@ rel_dest=${DEST_DIR#"$MOUNT_POINT"/}
 IFS='/' read -r -a dest_parts <<<"$rel_dest"
 for seg in "${dest_parts[@]}"; do
   cur="$cur/$seg"
-  [ ! -L "$cur" ] || fail "$cur must not be a symlink"
-  if [ -e "$cur" ]; then
+  if share_test -L "$cur"; then
+    fail "$cur must not be a symlink"
+  fi
+  if share_test -e "$cur"; then
     nearest_existing="$cur"
   fi
 done
@@ -219,7 +217,9 @@ if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
   [ "$(run stat -L -f %d "$nearest_existing" 2>/dev/null)" = "$mp_dev" ] || fail "$nearest_existing is not on the mounted share"
 fi
 run mkdir -p "$DEST_DIR" || fail "could not create $DEST_DIR"
-[ ! -L "$DEST_DIR" ] || fail "$DEST_DIR must not be a symlink"
+if share_test -L "$DEST_DIR"; then
+  fail "$DEST_DIR must not be a symlink"
+fi
 if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
   [ "$(run stat -L -f %d "$DEST_DIR" 2>/dev/null)" = "$mp_dev" ] || fail "$DEST_DIR is not on the mounted share"
 fi
@@ -235,7 +235,7 @@ done
 stage="publishing"
 run mv "$PARTIAL" "$FINAL" || fail "could not rename $PARTIAL to $FINAL"
 published=1
-log "Published $FINAL ($files files, $archive_bytes bytes from $SOURCE_DIR)."
+log "Published $FINAL ($files files, $archive_bytes bytes from $source_dir)."
 
 # --- retention (only after a successful publish) ---------------------------
 stage="pruning old backups"

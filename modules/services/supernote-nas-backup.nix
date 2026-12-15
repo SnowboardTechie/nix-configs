@@ -7,77 +7,106 @@
       cfg = config.services.supernote-nas-backup;
       homeDir = "/Users/${config.system.primaryUser}";
       script = ../../scripts/supernote-nas-backup.sh;
-      launcherPath = "/usr/local/libexec/supernote-nas-backup/launcher";
-      launcher = pkgs.runCommand "supernote-nas-backup-launcher"
-        { nativeBuildInputs = [ pkgs.stdenv.cc ]; }
-        ''
-          mkdir -p "$out/bin"
-          cat > main.c <<'EOF'
-          #include <errno.h>
-          #include <signal.h>
-          #include <stdio.h>
-          #include <sys/wait.h>
-          #include <unistd.h>
+      launcherSource = ''
+        #include <errno.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <sys/wait.h>
+        #include <unistd.h>
 
-          static volatile sig_atomic_t g_child = -1;
+        static volatile sig_atomic_t g_child = -1;
 
-          static void forward_signal(int sig) {
-            pid_t pid = (pid_t)g_child;
-            if (pid > 0) {
-              kill(pid, sig);
-            }
+        static void forward_signal(int sig) {
+          pid_t pid = (pid_t)g_child;
+          if (pid > 0) {
+            kill(pid, sig);
           }
+        }
 
-          int main(void) {
-            sigset_t mask, oldmask;
-            sigemptyset(&mask);
-            sigaddset(&mask, SIGTERM);
-            sigaddset(&mask, SIGINT);
-            sigaddset(&mask, SIGHUP);
-            if (sigprocmask(SIG_BLOCK, &mask, &oldmask) != 0) {
-              perror("sigprocmask");
-              return 1;
-            }
-
-            pid_t pid = fork();
-            if (pid < 0) {
-              perror("fork");
-              return 1;
-            }
-            if (pid == 0) {
-              sigprocmask(SIG_SETMASK, &oldmask, NULL);
-              char *const args[] = { "/bin/bash", "/etc/supernote-nas-backup/run.sh", NULL };
-              execv(args[0], args);
-              perror("execv");
-              _exit(127);
-            }
-
-            g_child = pid;
-            struct sigaction sa;
-            sa.sa_handler = forward_signal;
-            sigemptyset(&sa.sa_mask);
-            sa.sa_flags = SA_RESTART;
-            sigaction(SIGTERM, &sa, NULL);
-            sigaction(SIGINT, &sa, NULL);
-            sigaction(SIGHUP, &sa, NULL);
-            if (sigprocmask(SIG_SETMASK, &oldmask, NULL) != 0) {
-              perror("sigprocmask");
-            }
-
-            int status = 0;
-            while (waitpid(pid, &status, 0) < 0) {
-              if (errno != EINTR) {
-                perror("waitpid");
-                return 1;
-              }
-            }
-            if (WIFEXITED(status)) return WEXITSTATUS(status);
-            if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+        int main(void) {
+          sigset_t mask, oldmask;
+          sigemptyset(&mask);
+          sigaddset(&mask, SIGTERM);
+          sigaddset(&mask, SIGINT);
+          sigaddset(&mask, SIGHUP);
+          if (sigprocmask(SIG_BLOCK, &mask, &oldmask) != 0) {
+            perror("sigprocmask");
             return 1;
           }
-          EOF
+
+          pid_t pid = fork();
+          if (pid < 0) {
+            perror("fork");
+            return 1;
+          }
+          if (pid == 0) {
+            sigprocmask(SIG_SETMASK, &oldmask, NULL);
+            char *const args[] = { "/bin/bash", "/etc/supernote-nas-backup/run.sh", NULL };
+            char *const envp[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };
+            execve(args[0], args, envp);
+            perror("execve");
+            _exit(127);
+          }
+
+          g_child = pid;
+          struct sigaction sa;
+          sa.sa_handler = forward_signal;
+          sigemptyset(&sa.sa_mask);
+          sa.sa_flags = SA_RESTART;
+          sigaction(SIGTERM, &sa, NULL);
+          sigaction(SIGINT, &sa, NULL);
+          sigaction(SIGHUP, &sa, NULL);
+          if (sigprocmask(SIG_SETMASK, &oldmask, NULL) != 0) {
+            perror("sigprocmask");
+          }
+
+          int status = 0;
+          while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) {
+              perror("waitpid");
+              return 1;
+            }
+          }
+          if (WIFEXITED(status)) return WEXITSTATUS(status);
+          if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+          return 1;
+        }
+      '';
+      launcher = pkgs.runCommand "supernote-nas-backup-launcher"
+        {
+          nativeBuildInputs = [ pkgs.stdenv.cc ];
+          passAsFile = [ "launcherSource" ];
+          inherit launcherSource;
+        }
+        ''
+          mkdir -p "$out/bin"
+          cp "$launcherSourcePath" main.c
           cc -O2 -Wall -Wextra -Werror main.c -o "$out/bin/supernote-nas-backup-launcher"
         '';
+      launcherIdentifier = "com.snowboardtechie.supernote-nas-backup-launcher";
+      launcherSignArgs = [ "--force" "--sign" "-" "--options" "runtime" "--identifier" launcherIdentifier ];
+      launcherRevision = builtins.substring 0 32 (builtins.hashString "sha256" "${launcherSource}\n${lib.concatStringsSep " " launcherSignArgs}\n");
+      launcherDir = "/usr/local/libexec/supernote-nas-backup";
+      launcherPath = "${launcherDir}/launcher";
+      launcherStamp = "${launcherDir}/launcher.rev";
+      runScript = pkgs.writeText "supernote-nas-backup-run.sh" ''
+        set -euo pipefail
+        cd /
+        export HOME=${lib.escapeShellArg homeDir}
+        export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+        export PARTNER_ROOT=${lib.escapeShellArg cfg.partnerRoot}
+        export MOUNT_POINT=${lib.escapeShellArg cfg.mountPoint}
+        export DEST_DIR=${lib.escapeShellArg cfg.destDir}
+        export STAGING_DIR=${lib.escapeShellArg cfg.stagingDir}
+        export METRICS_DIR=${lib.escapeShellArg cfg.metricsDir}
+        export KEEP=${lib.escapeShellArg (toString cfg.keep)}
+        export TIMEOUT=${lib.escapeShellArg (toString cfg.timeout)}
+        export ZSTD=${lib.escapeShellArg "${pkgs.zstd}/bin/zstd"}
+        export TIMEOUT_CMD=${lib.escapeShellArg "${pkgs.coreutils}/bin/timeout"}
+        export MOUNT_CMD=/sbin/mount
+        export MOUNT_DEVICE_CHECK=1
+        exec /bin/bash ${lib.escapeShellArg "${script}"}
+      '';
       logFile = "/tmp/supernote-nas-backup.log";
       time = "${toString cfg.hour}:${lib.fixedWidthNumber 2 cfg.minute}";
 
@@ -121,12 +150,6 @@
           type = lib.types.strMatching "/[^\n]+";
           default = "${homeDir}/Library/Containers/com.ratta.supernote/Data/Library/Application Support/com.ratta.supernote";
           description = "Supernote Partner's container folder holding synced `<account>/Supernote` directories.";
-        };
-
-        sourceDir = lib.mkOption {
-          type = lib.types.nullOr (lib.types.strMatching "/[^\n]+");
-          default = null;
-          description = "Optional explicit Supernote directory to back up instead of scanning partnerRoot.";
         };
 
         mountPoint = lib.mkOption {
@@ -195,25 +218,9 @@
 
           launchd.user.agents.supernote-nas-backup.serviceConfig = {
             Label = "org.nixos.supernote-nas-backup";
-            # Invoke through a dedicated root-owned fork+execv launcher so TCC Full Disk Access stays isolated from /bin/bash and survives nixpkgs updates.
+            # Dedicated root-owned fork+execve launcher (--options runtime, clean env) so TCC Full Disk Access stays isolated from /bin/bash and survives nixpkgs updates.
             ProgramArguments = [ launcherPath ];
             StartCalendarInterval = [{ Hour = cfg.hour; Minute = cfg.minute; }];
-            EnvironmentVariables = {
-              HOME = homeDir;
-              PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-              PARTNER_ROOT = cfg.partnerRoot;
-              MOUNT_POINT = cfg.mountPoint;
-              DEST_DIR = cfg.destDir;
-              STAGING_DIR = cfg.stagingDir;
-              METRICS_DIR = cfg.metricsDir;
-              KEEP = toString cfg.keep;
-              TIMEOUT = toString cfg.timeout;
-              ZSTD = "${pkgs.zstd}/bin/zstd";
-              TIMEOUT_CMD = "${pkgs.coreutils}/bin/timeout";
-              MOUNT_CMD = "/sbin/mount";
-            } // lib.optionalAttrs (cfg.sourceDir != null) {
-              SOURCE_DIR = cfg.sourceDir;
-            };
             ProcessType = "Background";
             ExitTimeOut = cfg.timeout + 15;
             LowPriorityIO = true;
@@ -223,12 +230,26 @@
           };
 
           system.activationScripts.extraActivation.text = lib.mkAfter ''
-            install -d -m 0755 -o root -g wheel /etc/supernote-nas-backup
-            ln -sfn "${script}" /etc/supernote-nas-backup/run.sh
-            install -d -m 0755 -o root -g wheel /usr/local/libexec/supernote-nas-backup
-            if [ ! -x "${launcherPath}" ]; then
-              install -m 0755 -o root -g wheel "${launcher}/bin/supernote-nas-backup-launcher" "${launcherPath}"
-              /usr/bin/codesign --force --sign - --identifier com.snowboardtechie.supernote-nas-backup-launcher "${launcherPath}"
+            /usr/bin/install -d -m 0755 -o root -g wheel /etc/supernote-nas-backup
+            /bin/ln -sfn "${runScript}" /etc/supernote-nas-backup/run.sh
+            /usr/bin/install -d -m 0755 -o root -g wheel "${launcherDir}"
+            snb_current_rev=$(/bin/cat "${launcherStamp}" 2>/dev/null || true)
+            if [ ! -x "${launcherPath}" ] || [ "$snb_current_rev" != "${launcherRevision}" ]; then
+              snb_existed=0
+              if [ -e "${launcherPath}" ]; then
+                snb_existed=1
+              fi
+              /bin/rm -f "${launcherPath}.tmp" "${launcherStamp}.tmp"
+              /usr/bin/install -m 0755 -o root -g wheel "${launcher}/bin/supernote-nas-backup-launcher" "${launcherPath}.tmp"
+              /usr/bin/codesign ${lib.escapeShellArgs launcherSignArgs} "${launcherPath}.tmp"
+              /bin/mv -f "${launcherPath}.tmp" "${launcherPath}"
+              printf '%s\n' "${launcherRevision}" > "${launcherStamp}.tmp"
+              /usr/sbin/chown root:wheel "${launcherStamp}.tmp"
+              /bin/chmod 0644 "${launcherStamp}.tmp"
+              /bin/mv -f "${launcherStamp}.tmp" "${launcherStamp}"
+              if [ "$snb_existed" -eq 1 ]; then
+                echo "WARNING: supernote-nas-backup launcher updated at ${launcherPath}; re-grant Full Disk Access if backups report Operation not permitted." >&2
+              fi
             fi
           '';
         }

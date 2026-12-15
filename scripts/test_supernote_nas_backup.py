@@ -12,7 +12,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "supernote-nas-backup.sh"
-STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
 
 
 def nix(*args):
@@ -56,8 +55,8 @@ def realised():
       pkgs.writeText "supernote-backup-paths.json" (builtins.toJSON {
         prometheusConfig = prometheusConfig;
         promtool = "${pkgs.prometheus.cli}/bin/promtool";
-        timeout = agent.EnvironmentVariables.TIMEOUT_CMD;
-        zstd = agent.EnvironmentVariables.ZSTD;
+        timeout = "${pkgs.coreutils}/bin/timeout";
+        zstd = "${pkgs.zstd}/bin/zstd";
       })
     """))
     return json.loads(Path(out.strip().splitlines()[-1]).read_text())
@@ -146,14 +145,13 @@ class ModuleEval(unittest.TestCase):
             c = mbp.config.services.supernote-nas-backup;
             stub = flake.modules.nixos.supernote-nas-backup;
           in {{
-            inherit (c) enable partnerRoot sourceDir keep hour minute timeout;
+            inherit (c) enable partnerRoot keep hour minute timeout;
             hasAgent = mbp.config.launchd.user.agents ? supernote-nas-backup;
             stubType = builtins.typeOf stub;
           }}
         """
         got = json.loads(nix("eval", "--json", "--impure", "--expr", expr))
         self.assertFalse(got["enable"])
-        self.assertIsNone(got["sourceDir"])
         self.assertEqual(14, got["keep"])
         self.assertEqual(3, got["hour"])
         self.assertEqual(45, got["minute"])
@@ -181,21 +179,62 @@ class ModuleEval(unittest.TestCase):
         self.assertEqual(10, agent["Nice"])
         self.assertEqual("org.nixos.supernote-nas-backup", agent["Label"])
         self.assertEqual(["/usr/local/libexec/supernote-nas-backup/launcher"], agent["ProgramArguments"])
+        self.assertIsNone(agent["EnvironmentVariables"])
         self.assertIn("/etc/supernote-nas-backup/run.sh", got["activation"])
         self.assertIn("com.snowboardtechie.supernote-nas-backup-launcher", got["activation"])
-        self.assertIn("codesign", got["activation"])
+        self.assertIn("--options runtime", got["activation"])
+        self.assertIn("launcher.rev", got["activation"])
+        self.assertIn(".tmp", got["activation"])
+        self.assertIn("mv -f", got["activation"])
         self.assertIn(cfg["metricsDir"], got["textfiles"])
-        self.assertNotIn("SOURCE_DIR", agent["EnvironmentVariables"])
 
-        launcher_drv = studio('lib.findFirst (lib.hasInfix "supernote-nas-backup-launcher") null (builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text))')
+        ctx_names = studio("builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text)")
+        launcher_drv = next((d for d in ctx_names if "supernote-nas-backup-launcher" in d), None)
         self.assertIsNotNone(launcher_drv)
         launcher_out = nix("build", "--no-link", "--print-out-paths", f"{launcher_drv}^*")
         launcher_bin = Path(launcher_out.strip().splitlines()[-1]) / "bin" / "supernote-nas-backup-launcher"
         self.assertTrue(launcher_bin.exists())
+        otool = subprocess.run(["/usr/bin/otool", "-L", str(launcher_bin)], text=True, capture_output=True, check=True)
+        libs = [line.strip().split(" (", 1)[0] for line in otool.stdout.splitlines()[1:] if line.strip()]
+        self.assertEqual(["/usr/lib/libSystem.B.dylib"], libs)
+        nm = subprocess.run(["/usr/bin/nm", "-u", str(launcher_bin)], text=True, capture_output=True, check=True)
+        syms = set(nm.stdout.split())
+        self.assertIn("_execve", syms)
+        self.assertNotIn("_execv", syms)
+        with tempfile.TemporaryDirectory() as sign_tmp:
+            signed_copy = Path(sign_tmp) / "launcher"
+            signed_copy.write_bytes(launcher_bin.read_bytes())
+            signed_copy.chmod(0o755)
+            subprocess.run(
+                [
+                    "/usr/bin/codesign", "--force", "--sign", "-",
+                    "--options", "runtime",
+                    "--identifier", "com.snowboardtechie.supernote-nas-backup-launcher",
+                    str(signed_copy),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            cs = subprocess.run(["/usr/bin/codesign", "-dv", str(signed_copy)], text=True, capture_output=True, check=True)
+            self.assertIn("runtime", cs.stderr)
+            self.assertIn("Identifier=com.snowboardtechie.supernote-nas-backup-launcher", cs.stderr)
 
-        with_source = studio("agent.EnvironmentVariables.SOURCE_DIR",
-                             '{ services.supernote-nas-backup.sourceDir = "/Users/bryan/custom/Supernote"; }')
-        self.assertEqual("/Users/bryan/custom/Supernote", with_source)
+        run_drv = next((d for d in ctx_names if "supernote-nas-backup-run.sh" in d), None)
+        self.assertIsNotNone(run_drv)
+        run_out = nix("build", "--no-link", "--print-out-paths", f"{run_drv}^*")
+        run_sh = Path(run_out.strip().splitlines()[-1])
+        subprocess.run(["/bin/bash", "-n", str(run_sh)], check=True)
+        run_text = run_sh.read_text()
+        for expected in (
+            "cd /",
+            "export PARTNER_ROOT=",
+            "export MOUNT_POINT=/Users/bryan/NAS/Bryan",
+            "export DEST_DIR=/Users/bryan/NAS/Bryan/Backups/supernote",
+            "export MOUNT_DEVICE_CHECK=1",
+            f"export ZSTD={realised()['zstd']}",
+            f"export TIMEOUT_CMD={realised()['timeout']}",
+            "exec /bin/bash ",
+        ):
+            self.assertIn(expected, run_text)
 
         rule_file, all_rules = rules()
         for name in ("SupernoteNasBackupFailed", "SupernoteNasBackupOverdue", "SupernoteNasBackupMissing"):
@@ -346,6 +385,22 @@ class BackupScript(unittest.TestCase):
                 self.assertIn("Full Disk Access", tcc_res.stderr)
             finally:
                 nested_parent.chmod(0o755)
+
+    def test_share_check_timeout_fails_closed(self):
+        h = Harness(self)
+        fake_timeout = h.tmp / "fake-timeout"
+        real_timeout = realised()["timeout"]
+        fake_timeout.write_text(
+            f'#!/bin/sh\n'
+            f'if [ "$4" = "/bin/test" ]; then exit 124; fi\n'
+            f'exec "{real_timeout}" "$@"\n'
+        )
+        fake_timeout.chmod(0o755)
+        res = h.run("20261215T114515Z", TIMEOUT_CMD=str(fake_timeout))
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("timed out or failed", res.stderr)
+        self.assertEqual([], h.published())
+        self.assertEqual(0, h.metric("supernote_nas_backup_success"))
 
 
 if __name__ == "__main__":
