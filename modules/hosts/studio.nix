@@ -50,6 +50,7 @@
       studio-rex
       planning-rex
       manta-bridge
+      supernote-nas-backup
       omlx
     ];
 
@@ -188,6 +189,16 @@
       ageIdentity = "/Users/bryan/.secrets/pi-bots-backup/age-identity.txt";
       mountPoint = "/Users/bryan/NAS/Bryan";
       destDir = "/Users/bryan/NAS/Bryan/Backups/pi-bots";
+    };
+
+    # Nightly backup of macOS Supernote Partner synced notebooks/documents to the NAS.
+    services.supernote-nas-backup = {
+      enable = true;
+      mountPoint = "/Users/bryan/NAS/Bryan";
+      destDir = "/Users/bryan/NAS/Bryan/Backups/supernote";
+      hour = 3;
+      minute = 45;
+      keep = 14;
     };
 
     # Nightly copy of Bryan's Hermes state (disabled with Bryan's Hermes

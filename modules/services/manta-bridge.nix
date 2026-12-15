@@ -128,7 +128,7 @@
             KeepAlive = true;
             # Missing config or token exits 1; don't spin.
             ThrottleInterval = 10;
-            # SIGTERM deletes the bridge's reminders grant before exit.
+            # On SIGTERM the server closes and exits cleanly.
             ExitTimeOut = 30;
             StandardOutPath = "/tmp/pi-durable-manta-bridge.log";
             StandardErrorPath = "/tmp/pi-durable-manta-bridge.error.log";
@@ -151,7 +151,7 @@
         }
 
         # Only hosts that import the monitoring module have this option.
-        # `manta_bridge_ready 1` means config, token and reminders grant are live.
+        # `manta_bridge_ready 1` means configuration and token are live.
         (lib.optionalAttrs (options.services ? monitoring) {
           services.monitoring.blackbox.contentProbes."Manta Bridge" = {
             url = "http://${listen}/metrics";
