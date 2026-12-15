@@ -483,15 +483,8 @@
       tailscaleHttpsPort = 8791;
     };
 
-    # Manta bridge (durable-pi-workspace `workspaces/manta/`; plan
-    # vault/2026-12-14-supernote-manta-studio-bridge-plan.md): the Supernote
-    # Manta plugin's Studio service, `org.nixos.pi-durable-manta-bridge` on
-    # Nix's Node from the deployment checkout, loopback 8794, published
-    # tailnet-only over HTTPS on the same port. 8794 was unused across
-    # modules/ and durable-pi-workspace on 2026-12-14. It exits 1 until
-    # ~/.config/pi-durable/manta-bridge.json and the 0600
-    # ~/.secrets/pi-durable/manta-bridge.env exist; launchd retries. Its
-    # `Manta Bridge` probe reads `manta_bridge_ready 1` from /metrics.
+    # Supernote Manta bridge: loopback 8794, tailnet HTTPS on the same port
+    # (8794 free on 2026-12-14). See modules/services/AGENTS.md.
     services.manta-bridge = {
       enable = true;
       port = 8794;

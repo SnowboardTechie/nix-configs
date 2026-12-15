@@ -72,25 +72,21 @@ class Options(unittest.TestCase):
             mbp = flake.darwinConfigurations.mbp.extendModules {{ modules = [ flake.modules.darwin.manta-bridge ]; }};
             c = mbp.config.services.manta-bridge;
           in {{
-            inherit (c) enable host port tailscaleHttpsPort deploymentPath configPath tokenEnvFile;
-            node = c.package.name;
+            inherit (c) enable port tailscaleHttpsPort deploymentPath configPath tokenEnvFile;
             agents = builtins.filter (n: n == "manta-bridge") (builtins.attrNames mbp.config.launchd.user.agents);
           }}
         """.format(repo=REPO)
         got = json.loads(nix("eval", "--json", "--impure", "--expr", expr))
-        node = got.pop("node")
-        self.assertTrue(node.startswith("nodejs-slim-24"), node)
         self.assertEqual({
-            "enable": False, "host": "127.0.0.1", "port": 8794, "tailscaleHttpsPort": 8794,
+            "enable": False, "port": 8794, "tailscaleHttpsPort": None,
             "deploymentPath": DEPLOYMENT, "configPath": CONFIG, "tokenEnvFile": TOKEN,
             "agents": [],
         }, got)
 
     def test_studio_enables_it_on_8794(self):
-        got = studio("{ inherit (config.services.manta-bridge) enable port tailscaleHttpsPort host; failed = "
+        got = studio("{ inherit (config.services.manta-bridge) enable port tailscaleHttpsPort; failed = "
                      "map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions); }")
-        self.assertEqual({"enable": True, "port": 8794, "tailscaleHttpsPort": 8794, "host": "127.0.0.1",
-                          "failed": []}, got)
+        self.assertEqual({"enable": True, "port": 8794, "tailscaleHttpsPort": 8794, "failed": []}, got)
 
 
 class Agent(unittest.TestCase):
@@ -112,10 +108,9 @@ class Agent(unittest.TestCase):
         self.assertEqual("/tmp/pi-durable-manta-bridge.log", agent["StandardOutPath"])
         self.assertEqual("/tmp/pi-durable-manta-bridge.error.log", agent["StandardErrorPath"])
 
-    def test_environment_carries_paths_never_the_token(self):
-        env = studio("agent")["EnvironmentVariables"]
-        self.assertEqual({"HOME": HOME, "MANTA_BRIDGE_CONFIG": CONFIG, "MANTA_BRIDGE_TOKEN_ENV_FILE": TOKEN}, env)
-        self.assertNotIn("MANTA_BRIDGE_TOKEN", env)
+    def test_environment_is_home_only(self):
+        # The bridge finds its token file through the config's token_env_file.
+        self.assertEqual({"HOME": HOME}, studio("agent")["EnvironmentVariables"])
 
     def test_no_secret_enters_the_store(self):
         # Everything the agent's plist and activation carry: only paths to the
@@ -130,8 +125,6 @@ class Agent(unittest.TestCase):
         for text in (got["plist"], got["serve"]):
             self.assertNotRegex(text, r"MANTA_BRIDGE_TOKEN=")
             self.assertNotRegex(text, r"\b[0-9a-f]{64}\b")
-        for path in (CONFIG, TOKEN):
-            self.assertFalse(path.startswith("/nix/store"))
         self.assertTrue(failures('{ services.manta-bridge.tokenEnvFile = lib.mkForce "/nix/store/x-manta.env"; }'))
 
     def test_disabled_declares_nothing(self):
@@ -155,10 +148,12 @@ class Serve(unittest.TestCase):
         self.assertNotIn("--tcp", serve)
 
     def test_no_firewall_exception(self):
-        script = studio("activation")
-        node = studio("agent")["ProgramArguments"][0]
-        firewall = [line for line in script.splitlines() if "socketfilterfw" in line]
-        self.assertFalse([line for line in firewall if "manta" in line or line.rstrip().endswith(node)])
+        # Every socketfilterfw line is identical with the bridge on and off.
+        lines = '(builtins.filter (lib.hasInfix "socketfilterfw") (lib.splitString "\\n" activation))'
+        on = studio(lines)
+        off = studio(lines, "{ services.manta-bridge.enable = lib.mkForce false; }")
+        self.assertTrue(on, "Studio has other firewall exceptions to compare")
+        self.assertEqual(off, on)
 
     def test_null_port_publishes_nothing(self):
         script = studio("activation", "{ services.manta-bridge.tailscaleHttpsPort = lib.mkForce null; }")
@@ -167,8 +162,6 @@ class Serve(unittest.TestCase):
 
     def test_refusals(self):
         for extra, message in (
-            ('{ services.manta-bridge.host = lib.mkForce "0.0.0.0"; }', "must be 127.0.0.1"),
-            ('{ services.manta-bridge.host = lib.mkForce "100.121.238.48"; }', "must be 127.0.0.1"),
             ("{ services.tailscale.enable = lib.mkForce false; }", "requires services.tailscale"),
             ('{ services.manta-bridge.configPath = lib.mkForce "/Users/bryan/x y.json"; }', "normalized absolute paths"),
             ('{ services.manta-bridge.tokenEnvFile = lib.mkForce "relative.env"; }', "normalized absolute paths"),
@@ -187,11 +180,7 @@ class Studio(unittest.TestCase):
             studio('probes."Manta Bridge"'))
 
     def test_adb_is_installed(self):
-        got = studio("""{
-          android = lib.any (p: (p.pname or "") == "android-tools") config.environment.systemPackages;
-          adb = lib.elem pkgs.android-tools config.environment.systemPackages;
-        }""")
-        self.assertEqual({"android": True, "adb": True}, got)
+        self.assertTrue(studio("lib.elem pkgs.android-tools config.environment.systemPackages"))
 
     def test_8794_is_unique_to_the_bridge(self):
         # No other module in the tree names 8794.

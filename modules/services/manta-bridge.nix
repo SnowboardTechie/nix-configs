@@ -11,8 +11,9 @@
 #
 # Nothing here reads or writes a secret. The service reads its non-secret
 # config (`configPath`, 0644) and its 0600 token file (`tokenEnvFile`,
-# `MANTA_BRIDGE_TOKEN=<64-hex>`) itself at start, so the token never enters the
-# store or a plist; the plist carries only their paths. Until both exist the
+# `MANTA_BRIDGE_TOKEN=<64-hex>`, named by the config's `token_env_file`)
+# itself at start, so the token never enters the store or a plist; the plist
+# carries only `--config <configPath>` and HOME. Until both exist the
 # service exits 1 and KeepAlive retries at launchd's throttle.
 #
 # Loopback only: no firewall exception. With tailscaleHttpsPort, Tailscale
@@ -29,8 +30,7 @@
     let
       cfg = config.services.manta-bridge;
       home = "/Users/${config.system.primaryUser}";
-      loopback = cfg.host == "127.0.0.1";
-      listen = "${cfg.host}:${toString cfg.port}";
+      listen = "127.0.0.1:${toString cfg.port}";
       entrypoint = "${cfg.deploymentPath}/dist/workspaces/manta/src/main.js";
 
       # Normalized absolute path with no whitespace, newlines, `.`/`..`
@@ -49,31 +49,16 @@
       options.services.manta-bridge = {
         enable = lib.mkEnableOption "the Manta bridge, the Studio service the Supernote Manta's plugin talks to";
 
-        package = lib.mkOption {
-          type = lib.types.package;
-          default = pkgs.nodejs-slim_24;
-          defaultText = lib.literalExpression "pkgs.nodejs-slim_24";
-          description = ''
-            Node that runs the bridge. A store path (as the pi-durable proxies'),
-            so Homebrew's `node` upgrades never re-pin or restart it.
-          '';
-        };
-
-        host = lib.mkOption {
-          type = lib.types.str;
-          default = "127.0.0.1";
-          description = "Listen address. Loopback only (127.0.0.1); must match `listen` in configPath.";
-        };
-
         port = lib.mkOption {
           type = lib.types.port;
           default = 8794;
-          description = "Loopback port. Must equal the port in configPath's `listen`.";
+          description = "Loopback port on 127.0.0.1. Must equal the port in configPath's `listen`.";
         };
 
         tailscaleHttpsPort = lib.mkOption {
           type = lib.types.nullOr lib.types.port;
-          default = 8794;
+          default = null;
+          example = 8794;
           description = ''
             Tailnet-only HTTPS port that Tailscale Serve forwards to the bridge
             (never Funnel). null publishes nothing. Requires services.tailscale.
@@ -99,8 +84,9 @@
           default = "${home}/.secrets/pi-durable/manta-bridge.env";
           defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.secrets/pi-durable/manta-bridge.env"'';
           description = ''
-            0600 file holding `MANTA_BRIDGE_TOKEN=<64-hex>`. Only its path is
-            passed (MANTA_BRIDGE_TOKEN_ENV_FILE); the bridge reads it itself.
+            0600 file holding `MANTA_BRIDGE_TOKEN=<64-hex>`, named by
+            `token_env_file` in configPath, which must name this path. The
+            bridge reads it itself; Nix only checks the path is a runtime file.
           '';
         };
       };
@@ -108,10 +94,6 @@
       config = lib.mkIf cfg.enable (lib.mkMerge [
         {
           assertions = [
-            {
-              assertion = loopback;
-              message = "services.manta-bridge.host must be 127.0.0.1";
-            }
             {
               assertion = cfg.tailscaleHttpsPort == null || config.services.tailscale.enable;
               message = "services.manta-bridge.tailscaleHttpsPort requires services.tailscale";
@@ -130,18 +112,17 @@
           # own list of its agents stays its own; the label keeps the family.
           launchd.user.agents.manta-bridge.serviceConfig = {
             Label = "org.nixos.pi-durable-manta-bridge";
+            # Nix's Node, a store path (as the pi-durable proxies'), so
+            # Homebrew's `node` upgrades never re-pin or restart it.
             ProgramArguments = [
-              "${cfg.package}/bin/node"
+              "${pkgs.nodejs-slim_24}/bin/node"
               entrypoint
               "--config"
               cfg.configPath
             ];
-            # Paths only, never the token.
-            EnvironmentVariables = {
-              HOME = home;
-              MANTA_BRIDGE_CONFIG = cfg.configPath;
-              MANTA_BRIDGE_TOKEN_ENV_FILE = cfg.tokenEnvFile;
-            };
+            # The bridge finds its token file through configPath's
+            # `token_env_file`; nothing secret is passed here.
+            EnvironmentVariables.HOME = home;
             WorkingDirectory = cfg.deploymentPath;
             RunAtLoad = true;
             KeepAlive = true;

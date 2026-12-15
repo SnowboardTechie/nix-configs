@@ -245,12 +245,6 @@ class MantaBridgeListenerTests(unittest.TestCase):
         # proxies; the bridge adds none of its own.
         self.assertLessEqual(sum(1 for line in firewall_lines if node in line and "--add" in line), 1)
 
-    def test_bridge_probe_reads_loopback_metrics(self):
-        self.assertEqual(
-            {"url": "http://127.0.0.1:8794/metrics", "bodyMatches": "(?m)^manta_bridge_ready 1$", "timeout": "5s"},
-            nix_eval_json(f'{STUDIO}.services.monitoring.blackbox.contentProbes."Manta Bridge"'),
-        )
-
 
 class LocalModelListenerTests(unittest.TestCase):
     def test_open_webui_serves_on_loopback_only(self):
