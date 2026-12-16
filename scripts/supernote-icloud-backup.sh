@@ -36,6 +36,7 @@ stage="starting"
 locked=0
 work_made=0
 bootstrapped=0
+mirror_ok=1
 db_bytes=0
 files_count=0
 blobs_count=0
@@ -244,12 +245,17 @@ fi
 bootstrapped=1
 
 # --- step A: refresh plain mirror ------------------------------------------
+# A mirror refusal (e.g. APFS-colliding folders) must not cost the server backup:
+# keep the previous Files/, still back up db/ and blobs/, then fail at the end.
 stage="refreshing local VFS mirror"
 mirror_cmd=("$PYTHON" "$MIRROR_SCRIPT" --storage-dir "$STORAGE_DIR" --mirror-dir "$MIRROR_DIR" --manifest-path "$MANIFEST_PATH" --metrics-dir "$METRICS_DIR")
 if [ -n "$USER_EMAIL" ]; then
   mirror_cmd+=(--user-email "$USER_EMAIL")
 fi
-"${mirror_cmd[@]}" || fail "mirror refresh failed"
+if ! "${mirror_cmd[@]}"; then
+  mirror_ok=0
+  log "WARN: mirror refresh failed; keeping the previous Files/ and backing up db/ and blobs/" >&2
+fi
 
 # --- step B: online SQLite backup & verify ---------------------------------
 WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
@@ -284,8 +290,10 @@ fi
 
 # Hold the mirror's flock (macOS lockf(1) uses flock(2)) across rsync so a concurrent
 # launchd mirror run cannot mutate files or leave .*.tmp.* behind.
-[ ! -L "${MANIFEST_PATH}.lock" ] || fail "mirror lock must not be a symlink: ${MANIFEST_PATH}.lock"
-/usr/bin/lockf -k "${MANIFEST_PATH}.lock" "$RSYNC" -a --delete --no-links --exclude='.DS_Store' --exclude='.*.tmp.*' "$MIRROR_DIR/" "$DEST_DIR/Files/" || fail "rsync of mirrored files failed"
+if [ "$mirror_ok" = 1 ]; then
+  [ ! -L "${MANIFEST_PATH}.lock" ] || fail "mirror lock must not be a symlink: ${MANIFEST_PATH}.lock"
+  /usr/bin/lockf -k "${MANIFEST_PATH}.lock" "$RSYNC" -a --delete --no-links --exclude='.DS_Store' --exclude='.*.tmp.*' "$MIRROR_DIR/" "$DEST_DIR/Files/" || fail "rsync of mirrored files failed"
+fi
 files_count=$(find "$DEST_DIR/Files" -type f 2>/dev/null | wc -l | tr -d ' ')
 
 # Blob store, copied after the DB snapshot so blobs it references are present; only a
@@ -331,6 +339,8 @@ done
 for name in ${partials[@]+"${partials[@]}"}; do
   rm -f "${DEST_DIR:?}/db/$name" || fail "could not remove unfinished $name"
 done
+
+[ "$mirror_ok" = 1 ] || fail "mirror refresh failed (db/ and blobs/ were backed up)"
 
 stage="done"
 log "Published $files_count files + $blobs_count blobs + $db_archive_name ($db_bytes bytes) to $DEST_DIR."

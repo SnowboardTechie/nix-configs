@@ -108,7 +108,7 @@ class ModuleTests(unittest.TestCase):
             c = mbp.config.services.supernote-private-cloud;
             stub = flake.modules.nixos.supernote-private-cloud;
           in {{
-            inherit (c) enable version pythonVersion port tailscaleHttpsPort baseUrl webEnabled webNotebookPreview mcpEnabled defaultUserQuota logLevel;
+            inherit (c) enable version port tailscaleHttpsPort baseUrl;
             icloudBackupEnable = c.icloudBackup.enable;
             hasAgent = mbp.config.launchd.user.agents ? supernote-private-cloud;
             stubType = builtins.typeOf stub;
@@ -117,15 +117,9 @@ class ModuleTests(unittest.TestCase):
         got = json.loads(nix("eval", "--json", "--impure", "--expr", expr))
         self.assertFalse(got["enable"])
         self.assertEqual("0.30.1", got["version"])
-        self.assertEqual("3.13", got["pythonVersion"])
         self.assertEqual(8795, got["port"])
         self.assertIsNone(got["tailscaleHttpsPort"])
         self.assertIsNone(got["baseUrl"])
-        self.assertTrue(got["webEnabled"])
-        self.assertTrue(got["webNotebookPreview"])
-        self.assertFalse(got["mcpEnabled"])
-        self.assertEqual(0, got["defaultUserQuota"])
-        self.assertEqual("INFO", got["logLevel"])
         self.assertFalse(got["icloudBackupEnable"])
         self.assertFalse(got["hasAgent"])
         self.assertEqual("set", got["stubType"])
@@ -180,21 +174,24 @@ class ModuleTests(unittest.TestCase):
         marker = "serve --config-dir "
         self.assertIn(marker, runner_text)
         cfg_dir = Path(runner_text.split(marker, 1)[1].splitlines()[0].strip().strip('"'))
-        cfg_yaml = (cfg_dir / "config.yaml").read_text()
-        for line in (
-            'host: "127.0.0.1"',
-            "port: 8795",
-            'base_url: "https://bryans-mac-studio.tail5ba690.ts.net:8795"',
-            'proxy_mode: "relaxed"',
-            "mcp_enabled: false",
-            "web_enabled: true",
-            "web_notebook_preview: true",
-            "metrics_enabled: true",
-            'trace_log_file: ""',
-            "enable_registration: false",
-            "enable_remote_password_reset: false",
-        ):
-            self.assertIn(line, cfg_yaml)
+        server_cfg = json.loads((cfg_dir / "config.yaml").read_text())
+        self.assertEqual(
+            {
+                "host": "127.0.0.1",
+                "port": 8795,
+                "base_url": "https://bryans-mac-studio.tail5ba690.ts.net:8795",
+                "proxy_mode": "relaxed",
+                "mcp_enabled": False,
+                "web_enabled": True,
+                "web_notebook_preview": True,
+                "metrics_enabled": True,
+                "metrics_path": "/metrics",
+                "trace_log_file": "",
+                "auth": {"enable_registration": False, "enable_remote_password_reset": False},
+            },
+            {k: v for k, v in server_cfg.items() if k != "storage_dir"},
+        )
+        self.assertIn("export SUPERNOTE_HOST=127.0.0.1 SUPERNOTE_PORT=8795 SUPERNOTE_MCP_ENABLED=false", runner_text)
 
         serve_block = block(got["activation"], SERVE)
         self.assertIn("--https=8795", serve_block)
@@ -651,6 +648,17 @@ class MirrorAndBackupTests(unittest.TestCase):
                 self.assertNotEqual(0, res.returncode)
                 self.assertIn("duplicate normalized VFS directory path", res.stderr)
                 self.assertFalse((self.mirror / "Note").exists())
+
+                # The backup still publishes the DB snapshot and blob store, then reports failure.
+                subprocess.run(["rm", "-rf", str(self.dest), str(self.staging)], check=True)
+                bres = self._run_backup()
+                self.assertNotEqual(0, bres.returncode)
+                self.assertIn("db/ and blobs/ were backed up", bres.stderr)
+                self.assertEqual(1, len(list((self.dest / "db").glob("supernote-*.db.zst"))))
+                self.assertEqual(b"a", (self.dest / "blobs" / "di" / f"dircol{idx}a").read_bytes())
+                self.assertFalse(any((self.dest / "Files").iterdir()))
+                prom = (self.metrics / "supernote-icloud-backup.prom").read_text()
+                self.assertIn("supernote_icloud_backup_success 0", prom)
 
     def test_mirror_allows_files_sharing_a_directory(self):
         db = self._init_db()

@@ -256,9 +256,11 @@ class SupernotePrivateCloudListenerTests(unittest.TestCase):
         marker = "serve --config-dir "
         self.assertIn(marker, runner_text)
         cfg_dir = Path(runner_text.split(marker, 1)[1].splitlines()[0].strip().strip('"'))
-        cfg_yaml = (cfg_dir / "config.yaml").read_text()
-        self.assertIn('host: "127.0.0.1"', cfg_yaml)
-        self.assertIn("port: 8795", cfg_yaml)
+        cfg = json.loads((cfg_dir / "config.yaml").read_text())
+        self.assertEqual("127.0.0.1", cfg["host"])
+        self.assertEqual(8795, cfg["port"])
+        self.assertFalse(cfg["mcp_enabled"])
+        self.assertIn("export SUPERNOTE_HOST=127.0.0.1", runner_text)
 
     def test_private_cloud_is_served_tailnet_only_on_its_own_port(self):
         script = activation()

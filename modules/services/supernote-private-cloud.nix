@@ -54,24 +54,24 @@
         in
         al != bl && !(lib.hasPrefix "${al}/" bl) && !(lib.hasPrefix "${bl}/" al);
 
-      configDir = pkgs.writeTextDir "config.yaml" ''
-        host: "127.0.0.1"
-        port: ${toString cfg.port}
-        ${lib.optionalString (cfg.baseUrl != null) ''base_url: "${cfg.baseUrl}"''}
-        storage_dir: "${cfg.storageDir}"
-        proxy_mode: "relaxed"
-        mcp_enabled: ${lib.boolToString cfg.mcpEnabled}
-        web_enabled: ${lib.boolToString cfg.webEnabled}
-        web_notebook_preview: ${lib.boolToString cfg.webNotebookPreview}
-        metrics_enabled: true
-        metrics_path: "/metrics"
-        default_user_quota: ${toString cfg.defaultUserQuota}
-        log_level: "${cfg.logLevel}"
-        trace_log_file: ""
-        auth:
-          enable_registration: false
-          enable_remote_password_reset: false
-      '';
+      # JSON is valid YAML and can't be broken by interpolated strings: upstream
+      # swallows parse errors and falls back to 0.0.0.0:8080 with MCP on.
+      configDir = pkgs.writeTextDir "config.yaml" (builtins.toJSON ({
+        host = "127.0.0.1";
+        port = cfg.port;
+        storage_dir = cfg.storageDir;
+        proxy_mode = "relaxed";
+        mcp_enabled = false;
+        web_enabled = true;
+        web_notebook_preview = true;
+        metrics_enabled = true;
+        metrics_path = "/metrics";
+        trace_log_file = "";
+        auth = {
+          enable_registration = false;
+          enable_remote_password_reset = false;
+        };
+      } // lib.optionalAttrs (cfg.baseUrl != null) { base_url = cfg.baseUrl; }));
 
       preflight = ''
         if [ ! -x "${uvPath}" ]; then
@@ -86,12 +86,14 @@
 
         export HOME=${lib.escapeShellArg homeDir}
         export PATH="${config.homebrew.prefix}/bin:${homeDir}/.local/bin:$PATH"
+        # Pin the listener even if config.yaml were ever unreadable.
+        export SUPERNOTE_HOST=127.0.0.1 SUPERNOTE_PORT=${toString cfg.port} SUPERNOTE_MCP_ENABLED=false
 
         ${preflight}
 
         if [ ! -x "${toolServerBin}" ]; then
           echo "Installing supernote[all]==${cfg.version} into uv tool venv..."
-          "${uvPath}" tool install --python ${lib.escapeShellArg cfg.pythonVersion} ${lib.escapeShellArg "supernote[all]==${cfg.version}"}
+          "${uvPath}" tool install --python 3.13 ${lib.escapeShellArg "supernote[all]==${cfg.version}"}
         else
           installed_version=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
           if [ -n "$installed_version" ] && [ "$installed_version" != ${lib.escapeShellArg cfg.version} ]; then
@@ -121,7 +123,7 @@
         CURRENT_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
         echo "Current version: ''${CURRENT_VERSION:-not installed}"
         echo "Installing supernote[all]==$TARGET_VERSION ..."
-        "${uvPath}" tool install --python ${lib.escapeShellArg cfg.pythonVersion} --force "supernote[all]==$TARGET_VERSION"
+        "${uvPath}" tool install --python 3.13 --force "supernote[all]==$TARGET_VERSION"
 
         NEW_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
         echo "New version: ''${NEW_VERSION:-unknown}"
@@ -253,12 +255,6 @@
           description = "Pinned `supernote` PyPI version for initial `uv tool install` and `upgrade-supernote-private-cloud`'s default target.";
         };
 
-        pythonVersion = lib.mkOption {
-          type = lib.types.str;
-          default = "3.13";
-          description = "Python version passed to `uv tool install --python`.";
-        };
-
         port = lib.mkOption {
           type = lib.types.port;
           default = 8795;
@@ -311,36 +307,6 @@
           type = lib.types.nullOr lib.types.str;
           default = null;
           description = "Optional user email passed to mirror/backup scripts if more than one active account exists.";
-        };
-
-        webEnabled = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-          description = "Serve the Open Private Cloud Web UI.";
-        };
-
-        webNotebookPreview = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-          description = "Generate PNG notebook page previews for Web UI viewing.";
-        };
-
-        mcpEnabled = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = "Whether to enable the built-in MCP HTTP endpoint.";
-        };
-
-        defaultUserQuota = lib.mkOption {
-          type = lib.types.ints.unsigned;
-          default = 0;
-          description = "Default per-user quota in bytes (0 = bounded by volume free space).";
-        };
-
-        logLevel = lib.mkOption {
-          type = lib.types.enum [ "DEBUG" "INFO" "WARNING" "ERROR" ];
-          default = "INFO";
-          description = "Open Private Cloud server log verbosity.";
         };
 
         icloudBackup = {
@@ -423,8 +389,8 @@
               message = "services.supernote-private-cloud.userEmail must be null or a non-empty string without whitespace";
             }
             {
-              assertion = builtins.match "[A-Za-z0-9._-]+" cfg.version != null && builtins.match "[0-9]+\\.[0-9]+" cfg.pythonVersion != null;
-              message = "services.supernote-private-cloud.version and pythonVersion must be well-formed version strings";
+              assertion = builtins.match "[A-Za-z0-9._-]+" cfg.version != null;
+              message = "services.supernote-private-cloud.version must be a well-formed version string";
             }
           ];
 
@@ -491,7 +457,7 @@
             ProgramArguments = [ launcherPath ];
             StartCalendarInterval = [{ Hour = cfg.icloudBackup.hour; Minute = cfg.icloudBackup.minute; }];
             ProcessType = "Background";
-            ExitTimeOut = 315;
+            ExitTimeOut = 30; # time for on_exit to remove the work dir and write failure metrics
             LowPriorityIO = true;
             Nice = 10;
             StandardOutPath = "/tmp/supernote-icloud-backup.log";

@@ -27,7 +27,6 @@ OS_ROOT_SYMLINKS = frozenset({Path("/var"), Path("/tmp"), Path("/etc")})
 
 
 def _nfc_key(s: str) -> str:
-    """Normalize Unicode composition cleanly while preserving letter case."""
     return unicodedata.normalize("NFC", s)
 
 
