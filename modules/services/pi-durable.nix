@@ -713,6 +713,30 @@
 
       # The VM supervisor (proxies runbook §11): its metrics, one file per
       # workspace, and the alerts on them. It reconciles every 5 minutes and
+      # The overnight SGG Manta synthesis: one run a night, so a failure
+      # stays until the next night's run succeeds.
+      sggMantaSynthesisRules = [
+        {
+          alert = "SggMantaSynthesisFailed";
+          expr = "sgg_manta_synthesis_success == 0";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "The overnight SGG Manta synthesis failed";
+            description = "The last overnight run of the SGG Manta synthesis failed, so no draft of the day's handwritten notes reached the sgg vault. Look at /tmp/pi-durable-sgg-manta-synthesis.error.log, then run `node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/sgg/src/manta-synthesis/main.js run` with the agent's arguments by hand.";
+          };
+        }
+      ];
+
+      # Textfile directories node_exporter already reads through another
+      # enabled module: a second copy would make it read each file twice.
+      exportedMetricsDirs =
+        lib.optional
+          (options.services ? supernote-private-cloud && config.services.supernote-private-cloud.enable)
+          config.services.supernote-private-cloud.metricsDir
+        ++ lib.optional
+          (options.services ? manta-bridge && config.services.manta-bridge.enable && config.services.manta-bridge.vaultSync.enable)
+          config.services.manta-bridge.vaultSync.metricsDir;
+
       # checks each VM's health every 30 s, restarting it after 3 failures.
       supervisorRunbook = "`node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/proxies/src/vm-supervisor-main.js status` shows each workspace's definition, its VMs and the newest event of each kind; events are in ~/.local/state/pi-durable/supervisor/events.jsonl, logs in /tmp/pi-durable-supervisor.log and .error.log. Runbook: durable-pi-workspace workspaces/proxies/OPERATIONS.md §11.";
       supervisorRules = [
@@ -1831,6 +1855,41 @@
             type = lib.types.strMatching "/[^[:space:]]+";
             default = "${home}/.local/state/pi-durable/sgg-prep-host";
             description = "Non-VM-mounted host directory for fingerprint cache and drill-down context markdown.";
+          };
+        };
+
+        sggMantaSynthesis = {
+          enable = lib.mkEnableOption ''
+            the overnight SGG Manta synthesis (`org.nixos.pi-durable-sgg-manta-synthesis`):
+            once a night it reads the day's handwritten Manta pages and marked
+            vault PDFs and writes a draft into the sgg vault'';
+          hour = lib.mkOption {
+            type = lib.types.ints.between 0 23;
+            default = 2;
+            description = "Hour of the nightly run (launchd StartCalendarInterval).";
+          };
+          minute = lib.mkOption {
+            type = lib.types.ints.between 0 59;
+            default = 0;
+            description = "Minute of the nightly run (launchd StartCalendarInterval).";
+          };
+          vaultDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/code/sgg/vault";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/code/sgg/vault"'';
+            description = "The sgg vault the synthesis writes its draft into (`--vault-dir`).";
+          };
+          stateDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/sgg-prep-host/manta-synthesis";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/sgg-prep-host/manta-synthesis"'';
+            description = "Host-only state (watermarks) of the synthesis (`--state-dir`), never mounted into a VM.";
+          };
+          metricsDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/supernote-private-cloud/metrics";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/supernote-private-cloud/metrics"'';
+            description = "node_exporter textfile directory for `sgg_manta_synthesis_*` metrics (`--metrics-dir`).";
           };
         };
       };
@@ -3067,6 +3126,60 @@
             StandardErrorPath = "/tmp/pi-durable-sgg-prep.error.log";
           };
         })
+
+        # Independent of `enable` (the paused host SGG service): a nightly
+        # host job on Nix's Node. PATH carries git and gpg (signed vault
+        # commits), sqlite3 and the `supernote` CLI (uv tool). Nothing secret.
+        (lib.mkIf cfg.sggMantaSynthesis.enable (lib.mkMerge [
+          {
+            assertions = [
+              {
+                assertion = lib.all isSafeAbsolutePath [
+                  cfg.sggMantaSynthesis.vaultDir
+                  cfg.sggMantaSynthesis.stateDir
+                  cfg.sggMantaSynthesis.metricsDir
+                ];
+                message = "services.pi-durable.sggMantaSynthesis.vaultDir, stateDir and metricsDir must be normalized absolute paths without whitespace, newlines or shell metacharacters";
+              }
+            ];
+
+            launchd.user.agents.pi-durable-sgg-manta-synthesis.serviceConfig = {
+              ProgramArguments = [
+                node
+                "${checkout}/dist/workspaces/sgg/src/manta-synthesis/main.js"
+                "run"
+                "--vault-dir"
+                cfg.sggMantaSynthesis.vaultDir
+                "--state-dir"
+                cfg.sggMantaSynthesis.stateDir
+                "--metrics-dir"
+                cfg.sggMantaSynthesis.metricsDir
+              ];
+              EnvironmentVariables = {
+                HOME = home;
+                PATH = "${home}/.local/share/uv/tools/supernote/bin:${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+              };
+              StartCalendarInterval = [{
+                Hour = cfg.sggMantaSynthesis.hour;
+                Minute = cfg.sggMantaSynthesis.minute;
+              }];
+              ProcessType = "Background";
+              LowPriorityIO = true;
+              Nice = 10;
+              ExitTimeOut = 180;
+              StandardOutPath = "/tmp/pi-durable-sgg-manta-synthesis.log";
+              StandardErrorPath = "/tmp/pi-durable-sgg-manta-synthesis.error.log";
+            };
+          }
+
+          (lib.optionalAttrs (options.services ? monitoring) {
+            services.monitoring = {
+              nodeExporter.textfileDirectories =
+                lib.optional (!(lib.elem cfg.sggMantaSynthesis.metricsDir exportedMetricsDirs)) cfg.sggMantaSynthesis.metricsDir;
+              extraAlertRules = sggMantaSynthesisRules;
+            };
+          })
+        ]))
       ];
     };
 

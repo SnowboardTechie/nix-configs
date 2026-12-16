@@ -225,7 +225,7 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
     "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
     "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
-    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-prep",
+    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-manta-synthesis", "pi-durable-sgg-prep",
     "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
 ])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
@@ -792,7 +792,7 @@ class ReplayProxy(unittest.TestCase):
 SAMPLER_ONLY = (
     "{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
     f"replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; "
-    "sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
+    "sggMantaSynthesis.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
 )
 
 
@@ -4592,6 +4592,81 @@ class SggPrep(unittest.TestCase):
         self.assertEqual([], accepted)
         self.assertTrue(any("sggPrep.intervalSeconds must be at least 60" in m for m in bad_interval), bad_interval)
         self.assertTrue(any("sggPrep.privateDir must differ from" in m for m in same_dir), same_dir)
+
+
+SYNTHESIS = "config.launchd.user.agents.pi-durable-sgg-manta-synthesis.serviceConfig"
+SYNTHESIS_METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
+
+
+class SggMantaSynthesis(unittest.TestCase):
+    """The overnight SGG Manta synthesis agent."""
+
+    def test_studio_runs_it_nightly_on_nix_node(self):
+        agent = studio("{ }", SYNTHESIS)
+        self.assertEqual("org.nixos.pi-durable-sgg-manta-synthesis", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, r"^/nix/store/[a-z0-9]{32}-nodejs-slim-24[^/]*/bin/node$")
+        self.assertEqual([
+            f"{DEPLOYMENT}/dist/workspaces/sgg/src/manta-synthesis/main.js", "run",
+            "--vault-dir", f"{HOME}/code/sgg/vault",
+            "--state-dir", f"{HOME}/.local/state/pi-durable/sgg-prep-host/manta-synthesis",
+            "--metrics-dir", SYNTHESIS_METRICS,
+        ], rest)
+        self.assertEqual({
+            "HOME": HOME,
+            "PATH": f"{HOME}/.local/share/uv/tools/supernote/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+        }, agent["EnvironmentVariables"])
+        self.assertEqual([{"Hour": 2, "Minute": 0, "Day": None, "Month": None, "Weekday": None}],
+                         agent["StartCalendarInterval"])
+        self.assertIsNone(agent["RunAtLoad"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertIsNone(agent["StartInterval"])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertTrue(agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual(180, agent["ExitTimeOut"])
+        self.assertEqual("/tmp/pi-durable-sgg-manta-synthesis.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/pi-durable-sgg-manta-synthesis.error.log", agent["StandardErrorPath"])
+
+    def test_schedule_follows_hour_and_minute(self):
+        got = studio("{ sggMantaSynthesis.hour = lib.mkForce 23; sggMantaSynthesis.minute = lib.mkForce 45; }",
+                     f"map (i: {{ inherit (i) Hour Minute; }}) {SYNTHESIS}.StartCalendarInterval")
+        self.assertEqual([{"Hour": 23, "Minute": 45}], got)
+
+    def test_alert_and_metrics_dir_once(self):
+        got = studio("{ }", """{
+          rules = map (r: { inherit (r) alert expr; }) (builtins.filter (r: r.alert == "SggMantaSynthesisFailed")
+            config.services.monitoring.extraAlertRules);
+          dirs = config.services.monitoring.nodeExporter.textfileDirectories;
+        }""")
+        self.assertEqual([{"alert": "SggMantaSynthesisFailed", "expr": "sgg_manta_synthesis_success == 0"}], got["rules"])
+        self.assertEqual(1, got["dirs"].count(SYNTHESIS_METRICS))
+        moved = studio(f'{{ sggMantaSynthesis.metricsDir = lib.mkForce "{HOME}/synthesis-metrics"; }}',
+                       "config.services.monitoring.nodeExporter.textfileDirectories")
+        self.assertEqual(1, moved.count(f"{HOME}/synthesis-metrics"))
+
+    def test_disabled_declares_no_agent_or_alert(self):
+        got = studio("{ sggMantaSynthesis.enable = lib.mkForce false; }", """{
+          agent = config.launchd.user.agents ? pi-durable-sgg-manta-synthesis;
+          alerts = builtins.filter (r: r.alert == "SggMantaSynthesisFailed") config.services.monitoring.extraAlertRules;
+        }""")
+        self.assertEqual({"agent": False, "alerts": []}, got)
+
+    def test_refuses_unsafe_paths_and_out_of_range_times(self):
+        accepted, vault, state = failures(
+            "{ }",
+            '{ sggMantaSynthesis.vaultDir = lib.mkForce "/Users/bryan/a b"; }',
+            '{ sggMantaSynthesis.stateDir = lib.mkForce "relative"; }',
+        )
+        self.assertEqual([], accepted)
+        for failed in (vault, state):
+            self.assertTrue(any("sggMantaSynthesis.vaultDir, stateDir and metricsDir must be normalized" in m
+                                for m in failed), failed)
+        result = subprocess.run(["nix", "eval", "--impure", "--expr",
+                                 studio_expr("{ sggMantaSynthesis.hour = lib.mkForce 24; }", SYNTHESIS + ".StartCalendarInterval")],
+                                cwd=REPO, text=True, capture_output=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("sggMantaSynthesis.hour", result.stderr)
 
 
 if __name__ == "__main__":

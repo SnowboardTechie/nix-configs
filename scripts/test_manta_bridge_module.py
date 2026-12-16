@@ -18,6 +18,10 @@ DEPLOYMENT = f"{HOME}/.local/share/pi-durable/sgg-deployment"
 CONFIG = f"{HOME}/.config/pi-durable/manta-bridge.json"
 TOKEN = f"{HOME}/.secrets/pi-durable/manta-bridge.env"
 SERVE = "# === manta-bridge: bridge via Tailscale Serve ==="
+METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
+CLOUD_TOKEN = f"{HOME}/.secrets/pi-durable/supernote-cloud.env"
+MERMAID_VERSION = "11.17.2"
+MERMAID_HASH = "sha256-WB7X10vZBI0OOpE2OSfXLvIpQtdyJUayf3zCnjU5Drg="
 
 
 def nix(*args):
@@ -37,6 +41,8 @@ def studio_expr(expr, extra="{ }"):
         config = (studio.extendModules {{ modules = [ {extra} ]; }}).config;
         agents = config.launchd.user.agents;
         agent = agents.manta-bridge.serviceConfig;
+        sync = agents.manta-vault-sync.serviceConfig;
+        rules = config.services.monitoring.extraAlertRules;
         activation = config.system.activationScripts.extraActivation.text;
         probes = config.services.monitoring.blackbox.contentProbes;
       in {expr}
@@ -73,13 +79,16 @@ class Options(unittest.TestCase):
             c = mbp.config.services.manta-bridge;
           in {{
             inherit (c) enable port tailscaleHttpsPort deploymentPath configPath tokenEnvFile;
-            agents = builtins.filter (n: n == "manta-bridge") (builtins.attrNames mbp.config.launchd.user.agents);
+            vaultSync = {{ inherit (c.vaultSync) enable intervalSeconds metricsDir privateCloudTokenEnvFile; }};
+            agents = builtins.filter (n: n == "manta-bridge" || n == "manta-vault-sync") (builtins.attrNames mbp.config.launchd.user.agents);
           }}
         """.format(repo=REPO)
         got = json.loads(nix("eval", "--json", "--impure", "--expr", expr))
         self.assertEqual({
             "enable": False, "port": 8794, "tailscaleHttpsPort": None,
             "deploymentPath": DEPLOYMENT, "configPath": CONFIG, "tokenEnvFile": TOKEN,
+            "vaultSync": {"enable": False, "intervalSeconds": 900, "metricsDir": METRICS,
+                          "privateCloudTokenEnvFile": CLOUD_TOKEN},
             "agents": [],
         }, got)
 
@@ -108,9 +117,12 @@ class Agent(unittest.TestCase):
         self.assertEqual("/tmp/pi-durable-manta-bridge.log", agent["StandardOutPath"])
         self.assertEqual("/tmp/pi-durable-manta-bridge.error.log", agent["StandardErrorPath"])
 
-    def test_environment_is_home_only(self):
+    def test_environment_is_home_and_mermaid_only(self):
         # The bridge finds its token file through the config's token_env_file.
-        self.assertEqual({"HOME": HOME}, studio("agent")["EnvironmentVariables"])
+        env = studio("agent")["EnvironmentVariables"]
+        self.assertEqual({"HOME", "MANTA_MERMAID_JS"}, set(env))
+        self.assertEqual(HOME, env["HOME"])
+        self.assertRegex(env["MANTA_MERMAID_JS"], rf"^/nix/store/[a-z0-9]{{32}}-mermaid-{MERMAID_VERSION}\.min\.js$")
 
     def test_no_secret_enters_the_store(self):
         # Everything the agent's plist and activation carry: only paths to the
@@ -132,8 +144,109 @@ class Agent(unittest.TestCase):
           agent = agents ? manta-bridge;
           probe = probes ? "Manta Bridge";
           serve = lib.hasInfix "manta-bridge" activation;
+          sync = agents ? manta-vault-sync;
+          mermaid = config.environment.etc ? "manta-bridge/mermaid.min.js";
+          alerts = builtins.filter (r: lib.hasPrefix "MantaVaultSync" r.alert) rules;
         }""", "{ services.manta-bridge.enable = lib.mkForce false; }")
-        self.assertEqual({"agent": False, "probe": False, "serve": False}, got)
+        self.assertEqual({"agent": False, "probe": False, "serve": False, "sync": False, "mermaid": False,
+                          "alerts": []}, got)
+
+
+class Mermaid(unittest.TestCase):
+    def test_pinned_bundle_by_hash(self):
+        got = studio("""{
+          url = config.services.manta-bridge.mermaidJs.url;
+          hash = config.services.manta-bridge.mermaidJs.outputHash;
+          name = config.services.manta-bridge.mermaidJs.name;
+        }""")
+        self.assertEqual(f"https://cdn.jsdelivr.net/npm/mermaid@{MERMAID_VERSION}/dist/mermaid.min.js", got["url"])
+        self.assertEqual(MERMAID_HASH, got["hash"])
+        self.assertEqual(f"mermaid-{MERMAID_VERSION}.min.js", got["name"])
+
+    def test_stable_etc_link_and_same_bundle_everywhere(self):
+        got = studio("""{
+          etc = "${config.environment.etc."manta-bridge/mermaid.min.js".source}";
+          bundle = "${config.services.manta-bridge.mermaidJs}";
+          bridge = agent.EnvironmentVariables.MANTA_MERMAID_JS;
+          sync = sync.EnvironmentVariables.MANTA_MERMAID_JS;
+        }""")
+        self.assertEqual({got["bundle"]}, {got["etc"], got["bridge"], got["sync"]})
+
+    def test_null_disables_link_and_env(self):
+        got = studio("""{
+          etc = config.environment.etc ? "manta-bridge/mermaid.min.js";
+          bridge = agent.EnvironmentVariables ? MANTA_MERMAID_JS;
+          sync = sync.EnvironmentVariables ? MANTA_MERMAID_JS;
+        }""", "{ services.manta-bridge.mermaidJs = lib.mkForce null; }")
+        self.assertEqual({"etc": False, "bridge": False, "sync": False}, got)
+
+
+class VaultSync(unittest.TestCase):
+    def test_runs_sync_vaults_on_nix_node(self):
+        agent = studio("sync")
+        self.assertEqual("org.nixos.manta-vault-sync", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, r"^/nix/store/[a-z0-9]{32}-nodejs-slim-24[^/]*/bin/node$")
+        self.assertEqual([f"{DEPLOYMENT}/dist/workspaces/manta/src/cli.js", "sync-vaults",
+                          "--config", CONFIG, "--metrics-dir", METRICS], rest)
+        self.assertNotIn("--include-meeting-prep", rest, "the config decides meeting prep, not the plist")
+
+    def test_schedule_and_priority(self):
+        agent = studio("sync")
+        self.assertTrue(agent["RunAtLoad"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertEqual(900, agent["StartInterval"])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertTrue(agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual(10, agent["ThrottleInterval"])
+        self.assertEqual(120, agent["ExitTimeOut"])
+        self.assertEqual("/tmp/manta-vault-sync.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/manta-vault-sync.error.log", agent["StandardErrorPath"])
+
+    def test_environment_carries_no_secret(self):
+        env = studio("sync")["EnvironmentVariables"]
+        self.assertEqual({"HOME", "PATH", "MANTA_MERMAID_JS"}, set(env))
+        self.assertEqual(
+            f"{HOME}/.local/share/uv/tools/supernote/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+            env["PATH"])
+        plist = studio("builtins.toJSON sync")
+        self.assertNotIn("SUPERNOTE_API_KEY", plist)
+        self.assertNotIn("supernote-cloud.env", plist, "the token file is named by the config, never the plist")
+
+    def test_metrics_dir_exported_once(self):
+        dirs = studio("config.services.monitoring.nodeExporter.textfileDirectories")
+        self.assertEqual(1, dirs.count(METRICS))
+        moved = studio("config.services.monitoring.nodeExporter.textfileDirectories",
+                       f'{{ services.manta-bridge.vaultSync.metricsDir = lib.mkForce "{HOME}/vault-sync-metrics"; }}')
+        self.assertIn(f"{HOME}/vault-sync-metrics", moved)
+
+    def test_alerts(self):
+        got = studio('map (r: { inherit (r) alert expr; for = r."for"; }) '
+                     '(builtins.filter (r: lib.hasPrefix "MantaVaultSync" r.alert) rules)')
+        self.assertEqual([
+            {"alert": "MantaVaultSyncFailed", "expr": "manta_vault_sync_success == 0", "for": "15m"},
+            {"alert": "MantaVaultSyncOverdue",
+             "expr": "time() - manta_vault_sync_last_success_timestamp_seconds > 3600", "for": "15m"},
+        ], got)
+
+    def test_disabled_declares_no_agent_or_alerts(self):
+        got = studio("""{
+          sync = agents ? manta-vault-sync;
+          bridge = agents ? manta-bridge;
+          alerts = builtins.filter (r: lib.hasPrefix "MantaVaultSync" r.alert) rules;
+        }""", "{ services.manta-bridge.vaultSync.enable = lib.mkForce false; }")
+        self.assertEqual({"sync": False, "bridge": True, "alerts": []}, got)
+
+    def test_refusals(self):
+        for extra, message in (
+            ("{ services.manta-bridge.vaultSync.intervalSeconds = lib.mkForce 30; }", "at least 60 seconds"),
+            ('{ services.manta-bridge.vaultSync.metricsDir = lib.mkForce "/Users/bryan/a b"; }', "normalized absolute paths"),
+            ('{ services.manta-bridge.vaultSync.privateCloudTokenEnvFile = lib.mkForce "x.env"; }', "normalized absolute paths"),
+            ('{ services.manta-bridge.vaultSync.privateCloudTokenEnvFile = lib.mkForce "/nix/store/x-cloud.env"; }', "never a store path"),
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(any(message in m for m in failures(extra)), failures(extra))
 
 
 class Serve(unittest.TestCase):

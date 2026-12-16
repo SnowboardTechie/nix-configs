@@ -493,11 +493,14 @@
     };
 
     # Supernote Manta bridge: loopback 8794, tailnet HTTPS on the same port
-    # (8794 free on 2026-12-14). See modules/services/AGENTS.md.
+    # (8794 free on 2026-12-14), and vault sync: curated sgg and second-brain
+    # PDFs uploaded to the Private Cloud every 15 minutes. See
+    # modules/services/AGENTS.md.
     services.manta-bridge = {
       enable = true;
       port = 8794;
       tailscaleHttpsPort = 8794;
+      vaultSync.enable = true;
     };
 
     # Supernote Open Private Cloud: loopback 8795, tailnet HTTPS on the same port
@@ -513,6 +516,10 @@
 
     # Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665).
     services.pi-durable.sggPrep.enable = true;
+
+    # Overnight SGG Manta synthesis: at 02:00 the day's handwritten notes and
+    # marked vault PDFs become a draft in ~/code/sgg/vault/drafts/.
+    services.pi-durable.sggMantaSynthesis.enable = true;
 
     # Dedicated SGG Rex host (durable-pi-workspace#632): supervises
     # `sgg-rex-host.sh run` under launchd KeepAlive so the `SGG Pre-Review`
