@@ -574,6 +574,7 @@ class MirrorAndBackupTests(unittest.TestCase):
         # The blob store travels with the DB snapshot so the server can be restored.
         self.assertEqual(b"note-bytes", (self.dest / "blobs" / "aa" / "aabbcc01").read_bytes())
         self.assertIn("supernote_icloud_backup_blobs 1", (self.metrics / "supernote-icloud-backup.prom").read_text())
+
         db_snaps = sorted(p.name for p in (self.dest / "db").iterdir())
         self.assertEqual(["supernote-20261215T034500Z.db.zst", "supernote-20261216T034500Z.db.zst"], db_snaps)
 
@@ -587,6 +588,19 @@ class MirrorAndBackupTests(unittest.TestCase):
         self.assertEqual("ok", rconn.execute("PRAGMA quick_check;").fetchone()[0])
         self.assertEqual(1, rconn.execute("SELECT count(*) FROM users WHERE email = 'bryan@example.com'").fetchone()[0])
         rconn.close()
+
+        # A revision gets a new blob key and upstream drops the old blob; older snapshots still need it.
+        self._write_blob("aabbcc02", b"note-bytes-v2")
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE f_user_file SET storage_key = 'aabbcc02', size = 13 WHERE id = 12")
+        conn.commit()
+        conn.close()
+        (self.storage / "supernote-user-data" / "aa" / "aabbcc01").unlink()
+        res = self._run_backup(stamp="20261216T120000Z")
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertEqual(b"note-bytes", (self.dest / "blobs" / "aa" / "aabbcc01").read_bytes())
+        self.assertEqual(b"note-bytes-v2", (self.dest / "blobs" / "aa" / "aabbcc02").read_bytes())
+        self.assertEqual(b"note-bytes-v2", (self.dest / "Files" / "Note" / "Personal Daily.note").read_bytes())
 
         prom_before = (self.metrics / "supernote-icloud-backup.prom").read_text()
         m_before = re.search(r"^supernote_icloud_backup_last_success_timestamp_seconds (\d+)$", prom_before, re.M)

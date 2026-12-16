@@ -5,9 +5,9 @@
 # 2. Takes an online SQLite backup (`supernote.db`), checks `PRAGMA quick_check`,
 #    zstd-compresses + tests (`zstd -t`), verifies SHA-256 readback into `db/`,
 #    and retains KEEP stamped DB snapshots.
-# 3. Copies the server's blob store (`supernote-user-data/`) into `blobs/`, so
-#    the newest `db/` snapshot plus `blobs/` restores the server as upstream
-#    documents (`Files/` stays the human-readable copy).
+# 3. Copies the server's blob store (`supernote-user-data/`) into `blobs/`
+#    without deleting, so every retained `db/` snapshot plus `blobs/` restores
+#    the server (`Files/` stays the human-readable copy).
 # 4. Writes Prometheus textfile metrics to `$METRICS_DIR/supernote-icloud-backup.prom`.
 set -euo pipefail
 set -C
@@ -298,9 +298,11 @@ files_count=$(find "$DEST_DIR/Files" -type f 2>/dev/null | wc -l | tr -d ' ')
 
 # Blob store, copied after the DB snapshot so blobs it references are present; only a
 # blob purged in the minutes between the two steps can be missing from this run.
+# No --delete: upstream gives each revision a new blob key and deletes the superseded
+# one, so older db/ snapshots still need blobs the live store has dropped.
 stage="copying the blob store"
 if [ -d "$BLOB_DIR" ]; then
-  "$RSYNC" -a --delete --no-links --exclude='.DS_Store' "$BLOB_DIR/" "$DEST_DIR/blobs/" || fail "rsync of the blob store failed"
+  "$RSYNC" -a --no-links --exclude='.DS_Store' "$BLOB_DIR/" "$DEST_DIR/blobs/" || fail "rsync of the blob store failed"
 fi
 blobs_count=$(find "$DEST_DIR/blobs" -type f 2>/dev/null | wc -l | tr -d ' ')
 
