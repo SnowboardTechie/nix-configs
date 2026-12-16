@@ -12,13 +12,23 @@ Also writes Prometheus textfile metrics to `<metrics-dir>/supernote-private-clou
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import time
+import unicodedata
 from pathlib import Path
+
+OS_ROOT_SYMLINKS = frozenset({Path("/var"), Path("/tmp"), Path("/etc")})
+
+
+def _apfs_key(s: str) -> str:
+    """Normalize Unicode and case the way APFS compares path components."""
+    return unicodedata.normalize("NFC", s).casefold()
 
 USER_DATA_BUCKET = "supernote-user-data"
 CATEGORY_CONTAINERS = {"NOTE", "DOCUMENT"}
@@ -73,22 +83,21 @@ def _ensure_dir_no_symlinks(path: Path, mode: int = 0o700, root: Path | None = N
                 elif not cur.is_dir():
                     raise MirrorError(f"expected directory at {cur}")
     else:
-        if not path.exists():
-            # Create missing parents using resolved ancestor when OS dirs (e.g. /var -> /private/var) are symlinks,
-            # while still refusing if any missing/created component becomes a symlink.
-            missing: list[Path] = []
-            cur = path
-            while not cur.exists():
-                if cur.is_symlink():
-                    raise MirrorError(f"path must not be a symlink: {cur}")
-                missing.append(cur)
-                if cur.parent == cur:
-                    break
-                cur = cur.parent
-            for i, d in enumerate(reversed(missing)):
-                d.mkdir(mode=mode if i == len(missing) - 1 else 0o755)
-        elif not path.is_dir():
-            raise MirrorError(f"expected directory at {path}")
+        ancestors = list(reversed(path.parents)) + [path]
+        missing: list[Path] = []
+        for idx, seg in enumerate(ancestors):
+            if seg == Path("/") or seg in OS_ROOT_SYMLINKS:
+                continue
+            if seg.is_symlink():
+                raise MirrorError(f"path must not be or traverse a symlink: {seg}")
+            if seg.exists():
+                if not seg.is_dir():
+                    raise MirrorError(f"expected directory at {seg}")
+            else:
+                missing = ancestors[idx:]
+                break
+        for i, d in enumerate(missing):
+            d.mkdir(mode=mode if i == len(missing) - 1 else 0o755)
     if path.is_symlink() or not path.is_dir():
         raise MirrorError(f"expected non-symlink directory at {path}")
 
@@ -274,27 +283,27 @@ def _resolve_vfs(
             for i in range(1, len(norm_tuple) + 1):
                 prefix = norm_tuple[:i]
                 active_dirs.add(prefix)
-                active_dir_norm.add("/".join(prefix).casefold())
+                active_dir_norm.add(_apfs_key("/".join(prefix)))
         else:
             if not storage_key or len(storage_key) < 3 or "/" in storage_key or "\\" in storage_key or ".." in storage_key:
                 raise MirrorError(f"invalid storage_key for node {node_id}: {storage_key!r}")
-            folded = "/".join(norm_tuple).casefold()
+            folded = _apfs_key("/".join(norm_tuple))
             if norm_tuple in active_files or folded in active_file_norm:
                 raise MirrorError(f"duplicate normalized VFS target path: {'/'.join(norm_tuple)}")
             active_file_norm.add(folded)
             for i in range(1, len(norm_tuple)):
                 prefix = norm_tuple[:i]
                 active_dirs.add(prefix)
-                active_dir_norm.add("/".join(prefix).casefold())
+                active_dir_norm.add(_apfs_key("/".join(prefix)))
             active_files[norm_tuple] = {
                 "storage_key": storage_key,
                 "size": size,
                 "update_time": update_time,
             }
 
-    # Verify a file path does not collide with a directory path (including case-folded)
+    # Verify a file path does not collide with a directory path (including NFC/case-folded)
     for file_parts in active_files:
-        if file_parts in active_dirs or "/".join(file_parts).casefold() in active_dir_norm:
+        if file_parts in active_dirs or _apfs_key("/".join(file_parts)) in active_dir_norm:
             raise MirrorError(f"VFS path collides between file and directory: {'/'.join(file_parts)}")
 
     return active_files, active_dirs
@@ -352,23 +361,16 @@ def _copy_atomic(src: Path, dst: Path, mtime_ms: int) -> None:
     tmp_path = dst.parent / f".{dst.name}.tmp.{os.getpid()}"
     try:
         src_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            with os.fdopen(src_fd, "rb") as src_f:
-                dst_fd = os.open(
-                    tmp_path,
-                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
-                    0o644,
-                )
-                with os.fdopen(dst_fd, "wb") as dst_f:
-                    while True:
-                        chunk = src_f.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        dst_f.write(chunk)
-                    dst_f.flush()
-                    os.fsync(dst_f.fileno())
-        except Exception:
-            raise
+        with os.fdopen(src_fd, "rb") as src_f:
+            dst_fd = os.open(
+                tmp_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                0o644,
+            )
+            with os.fdopen(dst_fd, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f, 1024 * 1024)
+                dst_f.flush()
+                os.fsync(dst_f.fileno())
         if mtime_ms > 0:
             mtime_sec = mtime_ms // 1000
             os.utime(tmp_path, (mtime_sec, mtime_sec))
@@ -381,14 +383,56 @@ def _copy_atomic(src: Path, dst: Path, mtime_ms: int) -> None:
         raise
 
 
+def _prune_mirror(
+    mirror_dir: Path,
+    active_file_keys: set[str],
+    active_dir_keys: set[str],
+) -> None:
+    """Remove stale files, leftover temp files, and non-active directories."""
+    for root_str, dirnames, filenames in os.walk(mirror_dir, topdown=False, followlinks=False):
+        root_p = Path(root_str)
+        for fname in filenames:
+            fp = root_p / fname
+            if fp.is_symlink():
+                raise MirrorError(f"refusing symlink during prune: {fp}")
+            if _apfs_key(str(fp.relative_to(mirror_dir))) not in active_file_keys:
+                fp.unlink()
+        for dname in dirnames:
+            dp = root_p / dname
+            if dp.is_symlink():
+                raise MirrorError(f"refusing symlink dir during prune: {dp}")
+            if _apfs_key(str(dp.relative_to(mirror_dir))) not in active_dir_keys:
+                try:
+                    dp.rmdir()
+                except OSError as err:
+                    raise MirrorError(f"failed to prune directory {dp}: {err}") from err
+
+
 def sync_mirror(
     storage_dir: Path,
     mirror_dir: Path,
     manifest_path: Path,
-    metrics_dir: Path,
     user_email: str | None,
 ) -> tuple[int, int]:
-    """Run one mirror pass. Returns (bootstrapped, files_count)."""
+    """Run one serialized mirror pass. Returns (bootstrapped, files_count)."""
+    _ensure_dir_no_symlinks(manifest_path.parent, mode=0o700)
+    lock_path = manifest_path.parent / f"{manifest_path.name}.lock"
+    if lock_path.is_symlink():
+        raise MirrorError(f"lock path must not be a symlink: {lock_path}")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        return _sync_mirror_locked(storage_dir, mirror_dir, manifest_path, user_email)
+    finally:
+        os.close(lock_fd)
+
+
+def _sync_mirror_locked(
+    storage_dir: Path,
+    mirror_dir: Path,
+    manifest_path: Path,
+    user_email: str | None,
+) -> tuple[int, int]:
     db_path = storage_dir / "system" / "supernote.db"
     if not db_path.exists():
         _ensure_dir_no_symlinks(mirror_dir, mode=0o700)
@@ -416,7 +460,13 @@ def sync_mirror(
 
     prior_manifest = _load_manifest(manifest_path)
 
-    # Create active directories first.
+    # Prune deleted/stale paths BEFORE creating dirs or copying files so file <-> dir
+    # transitions at the same normalized VFS path succeed cleanly.
+    active_file_keys = {_apfs_key(os.path.join(*parts)) for parts in active_files}
+    active_dir_keys = {_apfs_key(os.path.join(*parts)) for parts in active_dirs}
+    _prune_mirror(mirror_dir, active_file_keys, active_dir_keys)
+
+    # Create active directories.
     for dir_parts in sorted(active_dirs):
         _ensure_dir_no_symlinks(mirror_dir.joinpath(*dir_parts), mode=0o755, root=mirror_dir)
 
@@ -465,31 +515,6 @@ def sync_mirror(
             "update_time": meta["update_time"],
         }
 
-    # Prune deleted/stale files and leftover empty/non-active directories.
-    # Normalize relative paths via casefold() for case-insensitive APFS safety.
-    active_file_keys = {os.path.join(*parts).casefold() for parts in active_files}
-    active_dir_keys = {os.path.join(*parts).casefold() for parts in active_dirs}
-    for root_str, dirnames, filenames in os.walk(mirror_dir, topdown=False, followlinks=False):
-        root_p = Path(root_str)
-        for fname in filenames:
-            fp = root_p / fname
-            if fp.is_symlink():
-                raise MirrorError(f"refusing symlink during prune: {fp}")
-            rel_key = str(fp.relative_to(mirror_dir)).casefold()
-            if rel_key not in active_file_keys:
-                fp.unlink()
-        for dname in dirnames:
-            dp = root_p / dname
-            if dp.is_symlink():
-                raise MirrorError(f"refusing symlink dir during prune: {dp}")
-            rel_key = str(dp.relative_to(mirror_dir)).casefold()
-            if rel_key not in active_dir_keys:
-                try:
-                    dp.rmdir()
-                except OSError:
-                    # Directory still non-empty only if something unexpected prevented unlink.
-                    raise MirrorError(f"failed to prune directory {dp}")
-
     _write_manifest(manifest_path, new_manifest)
     return (1, len(new_manifest))
 
@@ -513,7 +538,6 @@ def main(argv: list[str] | None = None) -> int:
             storage_dir=storage_dir,
             mirror_dir=mirror_dir,
             manifest_path=manifest_path,
-            metrics_dir=metrics_dir,
             user_email=args.user_email,
         )
         _write_metrics(

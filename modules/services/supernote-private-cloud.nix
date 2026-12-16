@@ -4,10 +4,10 @@
 #    through Tailscale Serve when `tailscaleHttpsPort` is set (never Funnel, no
 #    macOS firewall rule). Non-secret `config.yaml` lives in the store; auth keys
 #    and credentials live strictly at runtime in SQLite (`<storageDir>/system/supernote.db`).
-# 2. Mirror (`org.nixos.supernote-private-cloud-mirror`): event-driven + 15-minute
-#    Python mirror extracting active VFS notebooks/documents/MyStyle templates into
-#    plain files under `mirrorDir` so `manta-review notes` and `manta-notes` work
-#    without Supernote Partner GUI or TCC prompts.
+# 2. Mirror (`org.nixos.supernote-private-cloud-mirror`): 15-minute Python mirror
+#    extracting active VFS notebooks/documents/MyStyle templates into plain files
+#    under `mirrorDir` so `manta-review notes` and `manta-notes` work without
+#    Supernote Partner GUI or TCC prompts.
 # 3. iCloud Backup (`org.nixos.supernote-icloud-backup`, optional): daily verified
 #    online SQLite backup + plain-file sync into iCloud-backed `~/Documents/Supernote Private Cloud`
 #    via a dedicated root-owned hardened-runtime C fork+execve launcher (isolated TCC).
@@ -17,7 +17,7 @@
     let
       cfg = config.services.supernote-private-cloud;
       homeDir = "/Users/${config.system.primaryUser}";
-      uvPath = "/opt/homebrew/bin/uv";
+      uvPath = "${config.homebrew.prefix}/bin/uv";
       toolRoot = "${homeDir}/.local/share/uv/tools/supernote";
       toolVenvPython = "${toolRoot}/bin/python";
       toolServerBin = "${toolRoot}/bin/supernote-server";
@@ -97,17 +97,21 @@
       '';
 
       serverRunner = pkgs.writeShellScriptBin "run-supernote-private-cloud" ''
-        #!/bin/bash
         set -euo pipefail
 
         export HOME=${lib.escapeShellArg homeDir}
-        export PATH="/opt/homebrew/bin:${homeDir}/.local/bin:$PATH"
+        export PATH="${config.homebrew.prefix}/bin:${homeDir}/.local/bin:$PATH"
 
         ${preflight}
 
         if [ ! -x "${toolServerBin}" ]; then
           echo "Installing supernote[all]==${cfg.version} into uv tool venv..."
           "${uvPath}" tool install --python ${lib.escapeShellArg cfg.pythonVersion} ${lib.escapeShellArg "supernote[all]==${cfg.version}"}
+        else
+          installed_version=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
+          if [ -n "$installed_version" ] && [ "$installed_version" != ${lib.escapeShellArg cfg.version} ]; then
+            echo "WARNING: installed supernote version ($installed_version) differs from configured ${cfg.version}; run 'upgrade-supernote-private-cloud' to align." >&2
+          fi
         fi
 
         mkdir -p ${lib.escapeShellArg cfg.stateDir}
@@ -117,24 +121,24 @@
         mkdir -p ${lib.escapeShellArg cfg.mirrorDir}
         chmod 700 ${lib.escapeShellArg cfg.mirrorDir}
         mkdir -p ${lib.escapeShellArg cfg.metricsDir}
+        cd ${lib.escapeShellArg cfg.stateDir}
 
         exec "${toolServerBin}" serve --config-dir "${configDir}"
       '';
 
       upgradeScript = pkgs.writeShellScriptBin "upgrade-supernote-private-cloud" ''
-        #!/bin/bash
         set -euo pipefail
 
         TARGET_VERSION="''${1:-${cfg.version}}"
 
         ${preflight}
 
-        CURRENT_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '/^supernote /{print $2}' || true)
+        CURRENT_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
         echo "Current version: ''${CURRENT_VERSION:-not installed}"
         echo "Installing supernote[all]==$TARGET_VERSION ..."
         "${uvPath}" tool install --python ${lib.escapeShellArg cfg.pythonVersion} --force "supernote[all]==$TARGET_VERSION"
 
-        NEW_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '/^supernote /{print $2}' || true)
+        NEW_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
         echo "New version: ''${NEW_VERSION:-unknown}"
 
         import_probe() {
@@ -143,6 +147,9 @@
 
         if ! import_probe; then
           echo "ERROR: New install failed import probe. NOT restarting service." >&2
+          if [ -n "$CURRENT_VERSION" ]; then
+            echo "Recovery: upgrade-supernote-private-cloud $CURRENT_VERSION" >&2
+          fi
           exit 1
         fi
 
@@ -150,88 +157,17 @@
         echo "Service restarted at http://${listen}"
       '';
 
-      launcherSource = ''
-        #include <errno.h>
-        #include <signal.h>
-        #include <stdio.h>
-        #include <sys/wait.h>
-        #include <unistd.h>
-
-        static volatile sig_atomic_t g_child = -1;
-
-        static void forward_signal(int sig) {
-          pid_t pid = (pid_t)g_child;
-          if (pid > 0) {
-            kill(pid, sig);
-          }
-        }
-
-        int main(void) {
-          sigset_t mask, oldmask;
-          sigemptyset(&mask);
-          sigaddset(&mask, SIGTERM);
-          sigaddset(&mask, SIGINT);
-          sigaddset(&mask, SIGHUP);
-          if (sigprocmask(SIG_BLOCK, &mask, &oldmask) != 0) {
-            perror("sigprocmask");
-            return 1;
-          }
-
-          pid_t pid = fork();
-          if (pid < 0) {
-            perror("fork");
-            return 1;
-          }
-          if (pid == 0) {
-            sigprocmask(SIG_SETMASK, &oldmask, NULL);
-            char *const args[] = { "/bin/bash", "/etc/supernote-icloud-backup/run.sh", NULL };
-            char *const envp[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };
-            execve(args[0], args, envp);
-            perror("execve");
-            _exit(127);
-          }
-
-          g_child = pid;
-          struct sigaction sa;
-          sa.sa_handler = forward_signal;
-          sigemptyset(&sa.sa_mask);
-          sa.sa_flags = SA_RESTART;
-          sigaction(SIGTERM, &sa, NULL);
-          sigaction(SIGINT, &sa, NULL);
-          sigaction(SIGHUP, &sa, NULL);
-          if (sigprocmask(SIG_SETMASK, &oldmask, NULL) != 0) {
-            perror("sigprocmask");
-          }
-
-          int status = 0;
-          while (waitpid(pid, &status, 0) < 0) {
-            if (errno != EINTR) {
-              perror("waitpid");
-              return 1;
-            }
-          }
-          if (WIFEXITED(status)) return WEXITSTATUS(status);
-          if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-          return 1;
-        }
-      '';
-      launcher = pkgs.runCommand "supernote-icloud-backup-launcher"
-        {
-          nativeBuildInputs = [ pkgs.stdenv.cc ];
-          passAsFile = [ "launcherSource" ];
-          inherit launcherSource;
-        }
-        ''
-          mkdir -p "$out/bin"
-          cp "$launcherSourcePath" main.c
-          cc -O2 -Wall -Wextra -Werror main.c -o "$out/bin/supernote-icloud-backup-launcher"
-        '';
-      launcherIdentifier = "com.snowboardtechie.supernote-icloud-backup-launcher";
-      launcherSignArgs = [ "--force" "--sign" "-" "--options" "runtime" "--identifier" launcherIdentifier ];
-      launcherRevision = builtins.substring 0 32 (builtins.hashString "sha256" "${launcherSource}\n${lib.concatStringsSep " " launcherSignArgs}\n");
-      launcherDir = "/usr/local/libexec/supernote-icloud-backup";
-      launcherPath = "${launcherDir}/launcher";
-      launcherStamp = "${launcherDir}/launcher.rev";
+      hardenedLauncher = import ./_hardenedLauncher.nix { inherit pkgs lib config; };
+      icloudLauncher = hardenedLauncher {
+        name = "supernote-icloud-backup";
+        runScriptPath = "/etc/supernote-icloud-backup/run.sh";
+        identifier = "com.snowboardtechie.supernote-icloud-backup-launcher";
+        agentLabel = "org.nixos.supernote-icloud-backup";
+        launcherDir = "/usr/local/libexec/supernote-icloud-backup";
+        varPrefix = "sib";
+        warning = "re-grant Documents access if macOS prompts.";
+      };
+      launcherPath = icloudLauncher.launcherPath;
 
       icloudBackupRunScript = pkgs.writeText "supernote-icloud-backup-run.sh" ''
         set -euo pipefail
@@ -306,7 +242,7 @@
         version = lib.mkOption {
           type = lib.types.str;
           default = "0.30.1";
-          description = "Pinned `supernote` PyPI package version installed via `uv tool install`.";
+          description = "Pinned `supernote` PyPI version for initial `uv tool install` and `upgrade-supernote-private-cloud`'s default target.";
         };
 
         pythonVersion = lib.mkOption {
@@ -475,7 +411,7 @@
           launchd.user.agents.supernote-private-cloud.serviceConfig = {
             Label = "org.nixos.supernote-private-cloud";
             ProgramArguments = [ "${serverRunner}/bin/run-supernote-private-cloud" ];
-            WorkingDirectory = cfg.stateDir;
+            WorkingDirectory = homeDir;
             EnvironmentVariables.HOME = homeDir;
             RunAtLoad = true;
             KeepAlive = true;
@@ -502,7 +438,6 @@
               cfg.metricsDir
             ] ++ lib.optionals (cfg.userEmail != null) [ "--user-email" cfg.userEmail ];
             RunAtLoad = true;
-            WatchPaths = [ "${cfg.storageDir}/system" ];
             StartInterval = 900;
             ThrottleInterval = 5;
             ProcessType = "Background";
@@ -543,37 +478,7 @@
 
           environment.etc."supernote-icloud-backup/run.sh".source = icloudBackupRunScript;
 
-          system.activationScripts.extraActivation.text = lib.mkAfter ''
-            /usr/bin/install -d -m 0755 -o root -g wheel "${launcherDir}"
-            sib_current_rev=$(/bin/cat "${launcherStamp}" 2>/dev/null || true)
-            if [ ! -x "${launcherPath}" ] || [ "$sib_current_rev" != "${launcherRevision}" ]; then
-              sib_existed=0
-              if [ -e "${launcherPath}" ]; then
-                sib_existed=1
-              fi
-              /bin/rm -f "${launcherPath}.tmp" "${launcherStamp}.tmp"
-              /usr/bin/install -m 0755 -o root -g wheel "${launcher}/bin/supernote-icloud-backup-launcher" "${launcherPath}.tmp"
-              /usr/bin/codesign ${lib.escapeShellArgs launcherSignArgs} "${launcherPath}.tmp"
-              /bin/mv -f "${launcherPath}.tmp" "${launcherPath}"
-              printf '%s\n' "${launcherRevision}" > "${launcherStamp}.tmp"
-              /usr/sbin/chown root:wheel "${launcherStamp}.tmp"
-              /bin/chmod 0644 "${launcherStamp}.tmp"
-              /bin/mv -f "${launcherStamp}.tmp" "${launcherStamp}"
-              sib_uid=$(/usr/bin/id -u ${lib.escapeShellArg config.system.primaryUser} 2>/dev/null || true)
-              if [ -n "$sib_uid" ]; then
-                /bin/launchctl bootout "gui/$sib_uid/org.nixos.supernote-icloud-backup" >/dev/null 2>&1 || true
-                # Wait up to ~5s for bootout to finish so userLaunchd reloads a fresh cdhash.
-                for _ in $(/usr/bin/seq 1 25); do
-                  /bin/launchctl print "gui/$sib_uid/org.nixos.supernote-icloud-backup" >/dev/null 2>&1 || break
-                  /bin/sleep 0.2
-                done
-              fi
-              /bin/rm -f ${lib.escapeShellArg "${homeDir}/Library/LaunchAgents/org.nixos.supernote-icloud-backup.plist"}
-              if [ "$sib_existed" = 1 ]; then
-                echo "WARNING: supernote-icloud-backup launcher updated at ${launcherPath}; re-grant Documents access if macOS prompts." >&2
-              fi
-            fi
-          '';
+          system.activationScripts.extraActivation.text = icloudLauncher.activation;
         })
 
         (lib.optionalAttrs (options.services ? monitoring) {
@@ -584,13 +489,8 @@
 
           services.monitoring.extraScrapeConfigs = [{
             job_name = "supernote-private-cloud";
-            static_configs = [{
-              targets = [ listen ];
-              labels = {
-                host = "studio";
-                service = "supernote-private-cloud";
-              };
-            }];
+            metrics_path = "/metrics";
+            static_configs = [{ targets = [ listen ]; }];
           }];
 
           services.monitoring.nodeExporter.textfileDirectories = [ cfg.metricsDir ];

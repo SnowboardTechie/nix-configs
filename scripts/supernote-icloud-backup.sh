@@ -217,14 +217,14 @@ if [ ! -e "$db_file" ]; then
 fi
 [ ! -L "$db_file" ] && [ -f "$db_file" ] || fail "database path is not a regular file: $db_file"
 
-user_table=$("$SQLITE3" -readonly "$db_file" ".timeout 10000" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users';" 2>/dev/null || echo 0)
+user_table=$("$SQLITE3" -readonly "$db_file" ".timeout 10000" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users';") || fail "could not inspect SQLite schema"
 if [ "$user_table" -eq 0 ]; then
   log "Supernote Private Cloud database schema not bootstrapped yet; skipping backup cleanly."
   bootstrapped=0
   exit 0
 fi
 
-active_users=$("$SQLITE3" -readonly "$db_file" ".timeout 10000" "SELECT count(*) FROM users WHERE is_active = 1;")
+active_users=$("$SQLITE3" -readonly "$db_file" ".timeout 10000" "SELECT count(*) FROM users WHERE is_active = 1;") || fail "could not count active users"
 if [ "$active_users" -eq 0 ]; then
   log "Supernote Private Cloud has no active user account yet; skipping backup cleanly."
   bootstrapped=0
@@ -271,7 +271,23 @@ if [ -n "$(find "$DEST_DIR/Files" "$DEST_DIR/db" -type l 2>/dev/null | head -n 1
   fail "refusing pre-existing symlink under $DEST_DIR"
 fi
 
-"$RSYNC" -a --delete --no-links --exclude='.DS_Store' "$MIRROR_DIR/" "$DEST_DIR/Files/" || fail "rsync of mirrored files failed"
+# Hold the mirror flock across rsync so a concurrent launchd mirror run cannot mutate files or leave .*.tmp.* behind.
+"$PYTHON" - "${MANIFEST_PATH}.lock" "$RSYNC" -a --delete --no-links --exclude='.DS_Store' --exclude='.*.tmp.*' "$MIRROR_DIR/" "$DEST_DIR/Files/" <<'PY' || fail "rsync of mirrored files failed"
+import fcntl
+import os
+import subprocess
+import sys
+
+lock_path = sys.argv[1]
+cmd = sys.argv[2:]
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    raise SystemExit(subprocess.run(cmd).returncode)
+finally:
+    os.close(fd)
+PY
+files_count=$(find "$DEST_DIR/Files" -type f 2>/dev/null | wc -l | tr -d ' ')
 
 partial_db="$DEST_DIR/db/.partial-${db_archive_name}"
 final_db="$DEST_DIR/db/$db_archive_name"

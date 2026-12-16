@@ -4,12 +4,15 @@ mirror script, and iCloud Drive backup + C launcher verification."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from functools import cache
 from pathlib import Path
@@ -137,8 +140,8 @@ class ModuleTests(unittest.TestCase):
           mirror = agents.supernote-private-cloud-mirror.serviceConfig;
           backup = agents.supernote-icloud-backup.serviceConfig;
           activation = activation;
-          probe = probes."Supernote Private Cloud";
-          scrapes = map (j: j.job_name) config.services.monitoring.extraScrapeConfigs;
+          probes = config.services.monitoring.blackbox.contentProbes;
+          scrapes = config.services.monitoring.extraScrapeConfigs;
           textfiles = config.services.monitoring.nodeExporter.textfileDirectories;
         }"""
         )
@@ -152,6 +155,7 @@ class ModuleTests(unittest.TestCase):
 
         server = got["server"]
         self.assertEqual("org.nixos.supernote-private-cloud", server["Label"])
+        self.assertEqual(HOME, server["WorkingDirectory"])
         self.assertEqual({"HOME": HOME}, server["EnvironmentVariables"])
         self.assertTrue(server["RunAtLoad"])
         self.assertTrue(server["KeepAlive"])
@@ -162,7 +166,7 @@ class ModuleTests(unittest.TestCase):
 
         mirror = got["mirror"]
         self.assertEqual("org.nixos.supernote-private-cloud-mirror", mirror["Label"])
-        self.assertEqual([f"{HOME}/.local/state/supernote-private-cloud/storage/system"], mirror["WatchPaths"])
+        self.assertIsNone(mirror.get("WatchPaths"))
         self.assertEqual(900, mirror["StartInterval"])
 
         backup = got["backup"]
@@ -209,9 +213,11 @@ class ModuleTests(unittest.TestCase):
         # Monitoring wiring + promtool validation
         self.assertEqual(
             {"url": "http://127.0.0.1:8795/api/health", "bodyMatches": "^Open Private Cloud Server\\s*$", "timeout": "5s"},
-            got["probe"],
+            got["probes"]["Supernote Private Cloud"],
         )
-        self.assertIn("supernote-private-cloud", got["scrapes"])
+        spc_scrape = next((j for j in got["scrapes"] if j["job_name"] == "supernote-private-cloud"), None)
+        self.assertIsNotNone(spc_scrape)
+        self.assertNotIn("labels", spc_scrape["static_configs"][0])
         self.assertIn(cfg["metricsDir"], got["textfiles"])
         prom_cfg = json.loads(Path(realised()["prometheusConfig"]).read_text())
         rule_file = prom_cfg["rule_files"][0]
@@ -550,8 +556,7 @@ class MirrorAndBackupTests(unittest.TestCase):
         # Decompress newest DB backup and verify quick_check + row intact
         restored = self.tmp / "restored.db"
         subprocess.run(
-            f'"{self.tools["zstd"]}" -d -q -c "{self.dest / "db" / db_snaps[-1]}" > "{restored}"',
-            shell=True,
+            [self.tools["zstd"], "-d", "-q", "-o", str(restored), str(self.dest / "db" / db_snaps[-1])],
             check=True,
         )
         rconn = sqlite3.connect(restored)
@@ -570,6 +575,128 @@ class MirrorAndBackupTests(unittest.TestCase):
         prom_after = (self.metrics / "supernote-icloud-backup.prom").read_text()
         self.assertIn("supernote_icloud_backup_success 0", prom_after)
         self.assertIn(f"supernote_icloud_backup_last_success_timestamp_seconds {m_before.group(1)}", prom_after)
+
+    def test_icloud_backup_corrupt_db_fails_closed(self):
+        sys_dir = self.storage / "system"
+        sys_dir.mkdir(parents=True, exist_ok=True)
+        (sys_dir / "supernote.db").write_bytes(b"not-a-sqlite-database")
+        res = self._run_backup(stamp="20261218T034500Z")
+        self.assertNotEqual(0, res.returncode)
+        prom = (self.metrics / "supernote-icloud-backup.prom").read_text()
+        self.assertIn("supernote_icloud_backup_success 0", prom)
+
+    def test_mirror_rejects_unicode_normalization_collision(self):
+        db = self._init_db()
+        self._write_blob("blobnfc01", b"one")
+        self._write_blob("blobnfd02", b"two")
+        conn = sqlite3.connect(db)
+        conn.executemany(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (?, 1, 0, ?, 'N', 3, ?, 'Y', 1)",
+            [(210, "Caf\u00e9.note", "blobnfc01"), (211, "Cafe\u0301.note", "blobnfd02")],
+        )
+        conn.commit()
+        conn.close()
+        res = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertNotEqual(0, res.returncode)
+
+    def test_mirror_handles_file_dir_vfs_transitions(self):
+        db = self._init_db()
+        self._write_blob("fileblob1", b"as-file")
+        self._write_blob("childblob", b"inside-dir")
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (301, 1, 0, 'Topic', 'N', 7, 'fileblob1', 'Y', 1000)"
+        )
+        conn.commit()
+        res1 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res1.returncode, res1.stderr)
+        self.assertTrue((self.mirror / "Topic").is_file())
+
+        # Transition Topic: regular file -> directory holding child note
+        conn.execute("UPDATE f_user_file SET is_active = 'N' WHERE id = 301")
+        conn.execute(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (302, 1, 0, 'Topic', 'Y', 0, NULL, 'Y', 2000)"
+        )
+        conn.execute(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (303, 1, 302, 'Child.note', 'N', 10, 'childblob', 'Y', 2000)"
+        )
+        conn.commit()
+        res2 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res2.returncode, res2.stderr)
+        self.assertTrue((self.mirror / "Topic").is_dir())
+        self.assertEqual(b"inside-dir", (self.mirror / "Topic" / "Child.note").read_bytes())
+
+        # Transition Topic: directory -> regular file
+        conn.execute("UPDATE f_user_file SET is_active = 'N' WHERE id IN (302, 303)")
+        conn.execute(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (304, 1, 0, 'Topic', 'N', 7, 'fileblob1', 'Y', 3000)"
+        )
+        conn.commit()
+        conn.close()
+        res3 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res3.returncode, res3.stderr)
+        self.assertTrue((self.mirror / "Topic").is_file())
+        self.assertEqual(b"as-file", (self.mirror / "Topic").read_bytes())
+
+    def test_mirror_rejects_symlink_parent_dir(self):
+        self._init_db()
+        real_dir = self.tmp / "real-parent"
+        real_dir.mkdir()
+        sym_parent = self.tmp / "sym-parent"
+        os.symlink(real_dir, sym_parent)
+        bad_mirror = sym_parent / "mirror"
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(MIRROR_SCRIPT),
+                "--storage-dir",
+                str(self.storage),
+                "--mirror-dir",
+                str(bad_mirror),
+                "--manifest-path",
+                str(self.manifest),
+                "--metrics-dir",
+                str(self.metrics),
+                "--user-email",
+                "bryan@example.com",
+            ],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(0, res.returncode)
+        self.assertFalse(bad_mirror.exists())
+
+    def test_mirror_serializes_concurrent_runs_with_flock(self):
+        self._init_db()
+        lock_path = self.manifest.parent / f"{self.manifest.name}.lock"
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(MIRROR_SCRIPT),
+                    "--storage-dir",
+                    str(self.storage),
+                    "--mirror-dir",
+                    str(self.mirror),
+                    "--manifest-path",
+                    str(self.manifest),
+                    "--metrics-dir",
+                    str(self.metrics),
+                    "--user-email",
+                    "bryan@example.com",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            time.sleep(0.25)
+            self.assertIsNone(proc.poll())
+        finally:
+            os.close(fd)
+        stdout, stderr = proc.communicate(timeout=10)
+        self.assertEqual(0, proc.returncode, stdout + stderr)
 
 
 if __name__ == "__main__":
