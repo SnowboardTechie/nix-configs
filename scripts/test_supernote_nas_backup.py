@@ -152,6 +152,7 @@ class ModuleEval(unittest.TestCase):
         """
         got = json.loads(nix("eval", "--json", "--impure", "--expr", expr))
         self.assertFalse(got["enable"])
+        self.assertTrue(got["partnerRoot"].endswith("/Documents/Supernote Sync"))
         self.assertEqual(14, got["keep"])
         self.assertEqual(3, got["hour"])
         self.assertEqual(45, got["minute"])
@@ -170,6 +171,7 @@ class ModuleEval(unittest.TestCase):
         cfg = got["cfg"]
         agent = got["agent"]
         self.assertTrue(cfg["enable"])
+        self.assertEqual("/Users/bryan/Documents/Supernote Sync", cfg["partnerRoot"])
         self.assertEqual("/Users/bryan/NAS/Bryan", cfg["mountPoint"])
         self.assertEqual("/Users/bryan/NAS/Bryan/Backups/supernote", cfg["destDir"])
         self.assertEqual(1, len(agent["StartCalendarInterval"]))
@@ -229,7 +231,7 @@ class ModuleEval(unittest.TestCase):
         run_text = run_sh.read_text()
         for expected in (
             "cd /",
-            "export PARTNER_ROOT=",
+            "export PARTNER_ROOT='/Users/bryan/Documents/Supernote Sync'",
             "export MOUNT_POINT=/Users/bryan/NAS/Bryan",
             "export DEST_DIR=/Users/bryan/NAS/Bryan/Backups/supernote",
             "export MOUNT_DEVICE_CHECK=1",
@@ -292,6 +294,43 @@ class BackupScript(unittest.TestCase):
         self.assertEqual(1, h.metric("supernote_nas_backup_success"))
         self.assertIsNotNone(h.metric("supernote_nas_backup_last_success_timestamp_seconds"))
         self.assertGreater(h.metric("supernote_nas_backup_archive_bytes"), 0)
+
+    def test_publishes_direct_partner_sync_folder_and_refuses_empty_or_symlink_note(self):
+        h = Harness(self)
+        direct_root = h.tmp / "Documents" / "Supernote Sync"
+        note = direct_root / "Note" / "01-Work" / "Daily" / "2026" / "2026-12.note"
+        note.parent.mkdir(parents=True)
+        note.write_text("direct-partner-note")
+        res = h.run("20261215T114502Z", PARTNER_ROOT=str(direct_root))
+        self.assertEqual(0, res.returncode, res.stderr)
+        stamp_dir = h.dest / "20261215T114502Z"
+        manifest = json.loads((stamp_dir / "MANIFEST.json").read_text())
+        self.assertEqual(str(direct_root), manifest["source"])
+        extracted = h.tmp / "extracted-direct"
+        extracted.mkdir()
+        zstd = realised()["zstd"]
+        subprocess.run(
+            f'"{zstd}" -d -q -c "{stamp_dir / "supernote.tar.zst"}" | tar -C "{extracted}" -xf -',
+            shell=True, check=True,
+        )
+        self.assertEqual(
+            (extracted / "Note/01-Work/Daily/2026/2026-12.note").read_text(),
+            "direct-partner-note",
+        )
+
+        empty_direct = h.tmp / "empty-direct"
+        (empty_direct / "Note").mkdir(parents=True)
+        (empty_direct / ".DS_Store").write_text("finder")
+        res_empty = h.run("20261215T114503Z", PARTNER_ROOT=str(empty_direct))
+        self.assertNotEqual(0, res_empty.returncode)
+        self.assertIn("no synced files found", res_empty.stderr)
+
+        sym_direct = h.tmp / "sym-direct"
+        sym_direct.mkdir()
+        (sym_direct / "Note").symlink_to(direct_root / "Note")
+        res_sym = h.run("20261215T114504Z", PARTNER_ROOT=str(sym_direct))
+        self.assertNotEqual(0, res_sym.returncode)
+        self.assertIn("must not be a symlink", res_sym.stderr)
 
     def test_refuses_unmounted_non_smbfs_and_missing_partner(self):
         h = Harness(self)

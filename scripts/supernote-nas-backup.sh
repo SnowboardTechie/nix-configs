@@ -2,13 +2,14 @@
 # Nightly backup of macOS Supernote Partner's synced Supernote folder to the NAS
 # (services.supernote-nas-backup).
 #
-# Auto-discovers `<PARTNER_ROOT>/*/Supernote`, verifies and publishes
+# Resolves direct `<PARTNER_ROOT>` (when `<PARTNER_ROOT>/Note` exists) or
+# auto-discovers `<PARTNER_ROOT>/*/Supernote`, verifies and publishes
 # `supernote.tar.zst` to the NAS under `$TIMEOUT`, and prunes old snapshots past KEEP.
 set -euo pipefail
 set -C
 umask 077
 
-PARTNER_ROOT=${PARTNER_ROOT:-"$HOME/Library/Containers/com.ratta.supernote/Data/Library/Application Support/com.ratta.supernote"}
+PARTNER_ROOT=${PARTNER_ROOT:-"$HOME/Documents/Supernote Sync"}
 MOUNT_POINT=${MOUNT_POINT:?MOUNT_POINT is required}
 DEST_DIR=${DEST_DIR:?DEST_DIR is required}
 STAGING_DIR=${STAGING_DIR:-"$HOME/.local/state/supernote-nas-backup"}
@@ -223,22 +224,30 @@ elif ! err=$(ls "$PARTNER_ROOT" 2>&1 >/dev/null); then
 elif [ ! -d "$PARTNER_ROOT" ]; then
   fail "Supernote Partner directory not found at $PARTNER_ROOT"
 fi
-latest_path=""
-latest_mtime=-1
-for acct in "$PARTNER_ROOT"/*; do
-  [ -d "$acct" ] && [ ! -L "$acct" ] || continue
-  cand="$acct/Supernote"
-  [ -d "$cand" ] && [ ! -L "$cand" ] || continue
-  # Pick the account with the newest synced regular file; skip empty accounts.
-  mtime=$(find "$cand" -type f ! -name '.DS_Store' ! -name '*.tmp' -exec stat -f %m {} + 2>/dev/null | sort -nr | head -n 1 || true)
-  [ -n "$mtime" ] || continue
-  if [ "$mtime" -gt "$latest_mtime" ]; then
-    latest_mtime=$mtime
-    latest_path=$cand
-  fi
-done
-[ -n "$latest_path" ] || fail "no synced Supernote folder found under $PARTNER_ROOT"
-source_dir=$latest_path
+if [ -L "$PARTNER_ROOT/Note" ]; then
+  fail "Supernote Note directory must not be a symlink: $PARTNER_ROOT/Note"
+elif [ -d "$PARTNER_ROOT/Note" ]; then
+  has_file=$(find "$PARTNER_ROOT" -type f ! -name '.DS_Store' ! -name '*.tmp' 2>/dev/null | head -n 1 || true)
+  [ -n "$has_file" ] || fail "no synced files found under $PARTNER_ROOT"
+  source_dir=$PARTNER_ROOT
+else
+  latest_path=""
+  latest_mtime=-1
+  for acct in "$PARTNER_ROOT"/*; do
+    [ -d "$acct" ] && [ ! -L "$acct" ] || continue
+    cand="$acct/Supernote"
+    [ -d "$cand" ] && [ ! -L "$cand" ] || continue
+    # Pick the account with the newest synced regular file; skip empty accounts.
+    mtime=$(find "$cand" -type f ! -name '.DS_Store' ! -name '*.tmp' -exec stat -f %m {} + 2>/dev/null | sort -nr | head -n 1 || true)
+    [ -n "$mtime" ] || continue
+    if [ "$mtime" -gt "$latest_mtime" ]; then
+      latest_mtime=$mtime
+      latest_path=$cand
+    fi
+  done
+  [ -n "$latest_path" ] || fail "no synced Supernote folder found under $PARTNER_ROOT"
+  source_dir=$latest_path
+fi
 
 stage="checking the share is mounted"
 mount_table=$("$MOUNT_CMD") || fail "could not read the mount table"

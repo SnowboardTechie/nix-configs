@@ -147,10 +147,10 @@
         enable = lib.mkEnableOption "nightly backup of macOS Supernote Partner files to the NAS";
 
         partnerRoot = lib.mkOption {
-          # Allows spaces because the default contains "Application Support".
+          # Allows spaces because "Supernote Sync" and legacy container paths contain spaces.
           type = lib.types.strMatching "/[^\n]+";
-          default = "${homeDir}/Library/Containers/com.ratta.supernote/Data/Library/Application Support/com.ratta.supernote";
-          description = "Supernote Partner's container folder holding synced `<account>/Supernote` directories.";
+          default = "${homeDir}/Documents/Supernote Sync";
+          description = "Supernote Partner sync folder holding `Note/` directly (2.6+) or legacy `<account>/Supernote` directories.";
         };
 
         mountPoint = lib.mkOption {
