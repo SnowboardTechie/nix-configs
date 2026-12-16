@@ -4,8 +4,8 @@
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
 # watchdog, smb-mount, syncthing, iCloud backup, Artifact Shelf, SGG Rex host,
-# Studio Ops Rex host, Planning Rex host, Manta bridge
-# (Dashy retired in favor of `studio-rex`, kept imported and disabled for rollback.)
+# Studio Ops Rex host, Planning Rex host, Manta bridge, Supernote Private Cloud
+# (Dashy and supernote-nas-backup retired, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
 # (oMLX imported for an isolated GLM-5.3-Flash trial; disabled until commissioning.)
 # (Obsidian Headless Sync and the vault Git backup were retired 2026-09-16. Since 2026-10-31
@@ -50,6 +50,7 @@
       studio-rex
       planning-rex
       manta-bridge
+      supernote-private-cloud
       supernote-nas-backup
       omlx
     ];
@@ -191,9 +192,13 @@
       destDir = "/Users/bryan/NAS/Bryan/Backups/pi-bots";
     };
 
-    # Nightly Supernote Partner backup; needs Partner signed in and FDA on the launcher (see services/AGENTS.md).
+    # Supernote Partner NAS backup: retired 2026-12-16 in favor of Studio's
+    # self-hosted Open Private Cloud (`services.supernote-private-cloud` with
+    # verified daily iCloud Drive backup) while Unraid `user_cache` stays
+    # unfixed and macOS Supernote Partner does not sync in the background.
+    # Keep imported with `enable = false` as the rollback path.
     services.supernote-nas-backup = {
-      enable = true;
+      enable = false;
       mountPoint = "/Users/bryan/NAS/Bryan";
       destDir = "/Users/bryan/NAS/Bryan/Backups/supernote";
     };
@@ -497,6 +502,17 @@
       enable = true;
       port = 8794;
       tailscaleHttpsPort = 8794;
+    };
+
+    # Supernote Open Private Cloud: loopback 8795, tailnet HTTPS on the same port
+    # (8795 free on 2026-12-16), local VFS mirror for `manta-review notes`,
+    # and verified daily iCloud Drive backup (`~/Documents/Supernote Private Cloud`).
+    services.supernote-private-cloud = {
+      enable = true;
+      port = 8795;
+      tailscaleHttpsPort = 8795;
+      baseUrl = "https://${config.services.monitoring.tailscaleServe.hostName}:8795";
+      icloudBackup.enable = true;
     };
 
     # Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665).

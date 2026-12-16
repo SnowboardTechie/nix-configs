@@ -58,7 +58,7 @@ def realised():
         timeout = "${pkgs.coreutils}/bin/timeout";
         zstd = "${pkgs.zstd}/bin/zstd";
       })
-    """))
+    """, "{ services.supernote-nas-backup.enable = lib.mkForce true; }"))
     return json.loads(Path(out.strip().splitlines()[-1]).read_text())
 
 
@@ -160,14 +160,23 @@ class ModuleEval(unittest.TestCase):
         self.assertFalse(got["hasAgent"])
         self.assertEqual("set", got["stubType"])
 
+    def test_studio_disables_nas_backup_by_default(self):
+        got = studio("""{
+          enable = config.services.supernote-nas-backup.enable;
+          agent = config.launchd.user.agents ? supernote-nas-backup;
+        }""")
+        self.assertFalse(got["enable"])
+        self.assertFalse(got["agent"])
+
     def test_studio_enables_agent_metrics_and_alerts(self):
+        extra = "{ services.supernote-nas-backup.enable = lib.mkForce true; }"
         got = studio("""{
           cfg = config.services.supernote-nas-backup;
           agent = agent;
           activation = config.system.activationScripts.extraActivation.text;
           etcRun = config.environment.etc."supernote-nas-backup/run.sh".source;
           textfiles = config.services.monitoring.nodeExporter.textfileDirectories;
-        }""")
+        }""", extra)
         cfg = got["cfg"]
         agent = got["agent"]
         self.assertTrue(cfg["enable"])
@@ -193,7 +202,7 @@ class ModuleEval(unittest.TestCase):
         self.assertIn("mv -f", got["activation"])
         self.assertIn(cfg["metricsDir"], got["textfiles"])
 
-        ctx_names = studio("builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text)")
+        ctx_names = studio("builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text)", extra)
         launcher_drv = next((d for d in ctx_names if "supernote-nas-backup-launcher" in d), None)
         self.assertIsNotNone(launcher_drv)
         launcher_out = nix("build", "--no-link", "--print-out-paths", f"{launcher_drv}^*")
@@ -223,7 +232,7 @@ class ModuleEval(unittest.TestCase):
             self.assertIn("runtime", cs.stderr)
             self.assertIn("Identifier=com.snowboardtechie.supernote-nas-backup-launcher", cs.stderr)
 
-        run_drv = studio('config.environment.etc."supernote-nas-backup/run.sh".source.drvPath')
+        run_drv = studio('config.environment.etc."supernote-nas-backup/run.sh".source.drvPath', extra)
         run_out = nix("build", "--no-link", "--print-out-paths", f"{run_drv}^*")
         run_sh = Path(run_out.strip().splitlines()[-1])
         self.assertEqual(str(run_sh), got["etcRun"])
@@ -258,9 +267,9 @@ class ModuleEval(unittest.TestCase):
         self.assertFalse(any("supernote-nas-backup" in p for p in got["textfiles"]))
 
         for extra, message in (
-            ('{ services.supernote-nas-backup.destDir = lib.mkForce "/Users/bryan/local"; }', "plain path inside mountPoint"),
-            ('{ services.supernote-nas-backup.destDir = lib.mkForce "/Users/bryan/NAS/Bryan/../escape"; }', "plain path inside mountPoint"),
-            ('{ services.supernote-nas-backup.stagingDir = lib.mkForce "/Users/bryan/NAS/Bryan/staging"; }', "stagingDir and metricsDir must be on local disk"),
+            ('{ services.supernote-nas-backup.enable = lib.mkForce true; services.supernote-nas-backup.destDir = lib.mkForce "/Users/bryan/local"; }', "plain path inside mountPoint"),
+            ('{ services.supernote-nas-backup.enable = lib.mkForce true; services.supernote-nas-backup.destDir = lib.mkForce "/Users/bryan/NAS/Bryan/../escape"; }', "plain path inside mountPoint"),
+            ('{ services.supernote-nas-backup.enable = lib.mkForce true; services.supernote-nas-backup.stagingDir = lib.mkForce "/Users/bryan/NAS/Bryan/staging"; }', "stagingDir and metricsDir must be on local disk"),
         ):
             with self.subTest(extra=extra):
                 res = refused(extra)

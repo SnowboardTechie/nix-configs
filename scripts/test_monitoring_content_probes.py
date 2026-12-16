@@ -55,6 +55,7 @@ STUDIO_PROBES = {
     "Manta Bridge": ("http://127.0.0.1:8794/metrics",
                      "# HELP manta_bridge_ready x\n# TYPE manta_bridge_ready gauge\nmanta_bridge_ready 1\n"
                      "manta_bridge_requests_total 3\n"),
+    "Supernote Private Cloud": ("http://127.0.0.1:8795/api/health", "Open Private Cloud Server"),
 }
 
 # A 200 with the wrong content: what the Hermes watchdog's content checks caught.
@@ -85,6 +86,8 @@ WRONG_BODIES = {
     # Not ready (config, token or grant missing), or only another gauge's prefix.
     "Manta Bridge": "# HELP manta_bridge_ready x\nmanta_bridge_ready 0\n",
     "Manta Bridge, other gauge": "manta_bridge_ready 10\n",
+    "Supernote Private Cloud": "Service Unavailable",
+    "Supernote Private Cloud, prefixed": "Not Open Private Cloud Server",
 }
 
 
@@ -175,6 +178,7 @@ class Wiring(unittest.TestCase):
             ("{ services.pi-durable.enable = lib.mkForce false; }", "SGG pre-review"),
             ("{ services.artifact-shelf.enable = lib.mkForce false; }", "Artifact Shelf"),
             ("{ services.manta-bridge.enable = lib.mkForce false; }", "Manta Bridge"),
+            ("{ services.supernote-private-cloud.enable = lib.mkForce false; }", "Supernote Private Cloud"),
             ("{ services.pi-bots-voice.enable = lib.mkForce false; }", "Pi Bots Voice"),
             ("{ services.ollama.enable = lib.mkForce false; }", "Ollama"),
             ("{ services.open-webui.enable = lib.mkForce false; }", "Open WebUI"),
@@ -210,7 +214,7 @@ class Wiring(unittest.TestCase):
             flake = builtins.getFlake "path:{REPO}";
             mbp = flake.darwinConfigurations.mbp.extendModules {{ modules = with flake.modules.darwin; [
               # mbp already imports hermes and syncthing.
-              dashy artifact-shelf pi-durable ollama open-webui
+              dashy artifact-shelf pi-durable ollama open-webui supernote-private-cloud
               ({{ lib, ... }}: {{
                 services.dashy.enable = true;
                 services.artifact-shelf.enable = true;
@@ -218,6 +222,7 @@ class Wiring(unittest.TestCase):
                 services.ollama.enable = true;
                 services.open-webui.enable = true;
                 services.syncthing.enable = true;
+                services.supernote-private-cloud.enable = true;
                 services.hermes.enable = true;
                 services.hermes.clientOnly = lib.mkForce false;
                 services.hermes.dashboard.enable = true;
@@ -228,7 +233,8 @@ class Wiring(unittest.TestCase):
             hasMonitoring = mbp.options.services ? monitoring;
             failed = map (a: a.message) (builtins.filter (a: !a.assertion) mbp.config.assertions);
             agents = builtins.filter (n: builtins.elem n [ "dashy" "dashy-status" "artifact-shelf" "pi-durable-sampler"
-                                                           "ollama" "open-webui" "syncthing" "hermes-dashboard" ])
+                                                           "ollama" "open-webui" "syncthing" "hermes-dashboard"
+                                                           "supernote-private-cloud" ])
               (builtins.attrNames agents);
           }}
         """
@@ -236,7 +242,7 @@ class Wiring(unittest.TestCase):
         # No monitoring, so no probes and no status adapter.
         self.assertEqual({"hasMonitoring": False, "failed": [],
                           "agents": ["artifact-shelf", "dashy", "hermes-dashboard", "ollama", "open-webui",
-                                     "pi-durable-sampler", "syncthing"]}, result)
+                                     "pi-durable-sampler", "supernote-private-cloud", "syncthing"]}, result)
 
     def test_service_down_covers_content_probes(self):
         rules = json.loads(Path(json.loads(Path(realised()["prometheusConfig"]).read_text())["rule_files"][0])

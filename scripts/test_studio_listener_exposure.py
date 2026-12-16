@@ -248,6 +248,32 @@ class MantaBridgeListenerTests(unittest.TestCase):
         self.assertLessEqual(sum(1 for line in firewall_lines if node in line and "--add" in line), 1)
 
 
+class SupernotePrivateCloudListenerTests(unittest.TestCase):
+    def test_private_cloud_config_binds_loopback(self):
+        runner = Path(program_arguments("user.agents", "supernote-private-cloud")[0])
+        build_studio()
+        runner_text = runner.read_text()
+        marker = "serve --config-dir "
+        self.assertIn(marker, runner_text)
+        cfg_dir = Path(runner_text.split(marker, 1)[1].splitlines()[0].strip().strip('"'))
+        cfg_yaml = (cfg_dir / "config.yaml").read_text()
+        self.assertIn('host: "127.0.0.1"', cfg_yaml)
+        self.assertIn("port: 8795", cfg_yaml)
+
+    def test_private_cloud_is_served_tailnet_only_on_its_own_port(self):
+        script = activation()
+        block = script[script.index("# === supernote-private-cloud: server via Tailscale Serve ===") :]
+        block = block[: block.index("fi\n")]
+        self.assertIn("--https=8795", block)
+        self.assertIn("http://127.0.0.1:8795;", block)
+        self.assertNotIn("funnel", block)
+
+    def test_private_cloud_gets_no_firewall_rule(self):
+        script = activation()
+        firewall_lines = [line for line in script.splitlines() if "socketfilterfw" in line]
+        self.assertFalse([line for line in firewall_lines if "supernote" in line])
+
+
 class LocalModelListenerTests(unittest.TestCase):
     def test_open_webui_serves_on_loopback_only(self):
         runner = Path(program_arguments("user.agents", "open-webui")[0])
