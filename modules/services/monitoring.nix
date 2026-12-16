@@ -354,6 +354,10 @@
         grpc_listen_address = "127.0.0.1";
       };
       common = {
+        # Query frontend reads common.instance_addr (not common.ring.instance_addr);
+        # without it, the querier dials the LAN IP on :9095 while gRPC only listens
+        # on loopback, hanging every HTTP query indefinitely.
+        instance_addr = "127.0.0.1";
         path_prefix = cfg.loki.storagePath;
         storage = {
           filesystem = {

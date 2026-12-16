@@ -90,9 +90,11 @@ class MonitoringListenerTests(unittest.TestCase):
     def test_loki_http_and_grpc_bind_loopback(self):
         config_file = flag_value(program_arguments("user.agents", "loki"), "-config.file")
         build_studio()
-        server = json.loads(Path(config_file).read_text())["server"]
+        config = json.loads(Path(config_file).read_text())
+        server = config["server"]
         self.assertEqual("127.0.0.1", server["http_listen_address"])
         self.assertEqual("127.0.0.1", server["grpc_listen_address"])
+        self.assertEqual("127.0.0.1", config["common"]["instance_addr"])
 
     def test_only_alloy_syslog_is_registered_with_the_firewall(self):
         script = activation()
