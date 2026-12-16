@@ -10,7 +10,6 @@ import os
 import re
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -229,11 +228,16 @@ class ModuleTests(unittest.TestCase):
                 all_rules[r["alert"]] = r
         for alert_name in (
             "SupernoteMirrorFailed",
+            "SupernoteMirrorOverdue",
             "SupernoteIcloudBackupFailed",
             "SupernoteIcloudBackupOverdue",
             "SupernoteIcloudBackupMissing",
         ):
             self.assertIn(alert_name, all_rules)
+        self.assertEqual(
+            "time() - supernote_mirror_last_success_timestamp_seconds > 3600",
+            all_rules["SupernoteMirrorOverdue"]["expr"],
+        )
         self.assertEqual(
             "time() - supernote_icloud_backup_last_success_timestamp_seconds > 93600",
             all_rules["SupernoteIcloudBackupOverdue"]["expr"],
@@ -305,7 +309,9 @@ class ModuleTests(unittest.TestCase):
             ('{ services.supernote-private-cloud.mirrorDir = lib.mkForce "/Users/bryan/mirror dir"; }', "normalized absolute paths"),
             ('{ services.supernote-private-cloud.icloudBackup.destDir = lib.mkForce "/Users/bryan/../escape"; }', "plain runtime absolute path"),
             ('{ services.supernote-private-cloud.icloudBackup.destDir = lib.mkForce "/Users/bryan/.local/state/supernote-private-cloud/mirror/sub"; }', "must not overlap"),
+            ('{ services.supernote-private-cloud.icloudBackup.destDir = lib.mkForce "/Users/bryan/.local/state/supernote-private-cloud/icloud-staging"; }', "must not overlap"),
             ('{ services.supernote-private-cloud.mirrorDir = lib.mkForce "/Users/bryan/.local/state/supernote-private-cloud"; }', "must not equal or overlap"),
+            ('{ services.supernote-private-cloud.mirrorDir = lib.mkForce "/Users/bryan/.local/state/supernote-private-cloud/Storage"; }', "must not equal or overlap"),
             ('{ services.supernote-private-cloud.userEmail = lib.mkForce "bad email"; }', "without whitespace"),
         ):
             with self.subTest(extra=extra):
@@ -378,21 +384,31 @@ class MirrorAndBackupTests(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(content)
 
-    def _run_mirror(self, *extra: str) -> subprocess.CompletedProcess[str]:
+    def _mirror_argv(
+        self,
+        *extra: str,
+        storage_dir: Path | None = None,
+        mirror_dir: Path | None = None,
+        manifest_path: Path | None = None,
+        metrics_dir: Path | None = None,
+    ) -> list[str]:
+        return [
+            self.tools["python3"],
+            str(MIRROR_SCRIPT),
+            "--storage-dir",
+            str(storage_dir or self.storage),
+            "--mirror-dir",
+            str(mirror_dir or self.mirror),
+            "--manifest-path",
+            str(manifest_path or self.manifest),
+            "--metrics-dir",
+            str(metrics_dir or self.metrics),
+            *extra,
+        ]
+
+    def _run_mirror(self, *extra: str, **path_overrides: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [
-                self.tools["python3"],
-                str(MIRROR_SCRIPT),
-                "--storage-dir",
-                str(self.storage),
-                "--mirror-dir",
-                str(self.mirror),
-                "--manifest-path",
-                str(self.manifest),
-                "--metrics-dir",
-                str(self.metrics),
-                *extra,
-            ],
+            self._mirror_argv(*extra, **path_overrides),
             text=True,
             capture_output=True,
         )
@@ -653,24 +669,7 @@ class MirrorAndBackupTests(unittest.TestCase):
         sym_parent = self.tmp / "sym-parent"
         os.symlink(real_dir, sym_parent)
         bad_mirror = sym_parent / "mirror"
-        res = subprocess.run(
-            [
-                sys.executable,
-                str(MIRROR_SCRIPT),
-                "--storage-dir",
-                str(self.storage),
-                "--mirror-dir",
-                str(bad_mirror),
-                "--manifest-path",
-                str(self.manifest),
-                "--metrics-dir",
-                str(self.metrics),
-                "--user-email",
-                "bryan@example.com",
-            ],
-            text=True,
-            capture_output=True,
-        )
+        res = self._run_mirror(mirror_dir=bad_mirror)
         self.assertNotEqual(0, res.returncode)
         self.assertFalse(bad_mirror.exists())
 
@@ -681,20 +680,7 @@ class MirrorAndBackupTests(unittest.TestCase):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    str(MIRROR_SCRIPT),
-                    "--storage-dir",
-                    str(self.storage),
-                    "--mirror-dir",
-                    str(self.mirror),
-                    "--manifest-path",
-                    str(self.manifest),
-                    "--metrics-dir",
-                    str(self.metrics),
-                    "--user-email",
-                    "bryan@example.com",
-                ],
+                self._mirror_argv("--user-email", "bryan@example.com"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -711,22 +697,7 @@ class MirrorAndBackupTests(unittest.TestCase):
         (real_storage / "system").mkdir(parents=True)
         sym_parent = self.tmp / "sym-storage-parent"
         os.symlink(real_storage, sym_parent)
-        res1 = subprocess.run(
-            [
-                sys.executable,
-                str(MIRROR_SCRIPT),
-                "--storage-dir",
-                str(sym_parent / "child"),
-                "--mirror-dir",
-                str(self.mirror),
-                "--manifest-path",
-                str(self.manifest),
-                "--metrics-dir",
-                str(self.metrics),
-            ],
-            text=True,
-            capture_output=True,
-        )
+        res1 = self._run_mirror(storage_dir=sym_parent / "child")
         self.assertNotEqual(0, res1.returncode)
 
         self._init_db()
@@ -765,24 +736,58 @@ class MirrorAndBackupTests(unittest.TestCase):
         sys_dir.mkdir(parents=True)
         db = sys_dir / "supernote.db"
         db.write_bytes(b"placeholder")
-        res = subprocess.run(
+        manifest = state / "mirror-manifest.json"
+        for bad_mirror in (state, self.tmp / "State" / "storage", Path("/"), self.metrics):
+            with self.subTest(bad_mirror=str(bad_mirror)):
+                res = self._run_mirror(storage_dir=storage, mirror_dir=bad_mirror, manifest_path=manifest)
+                self.assertNotEqual(0, res.returncode)
+                self.assertTrue(db.exists())
+
+    def test_dangling_db_symlink_and_symlinked_system_fail_closed(self):
+        sys_dir = self.storage / "system"
+        sys_dir.mkdir(parents=True)
+        os.symlink(self.tmp / "nonexistent.db", sys_dir / "supernote.db")
+        res_mirror = self._run_mirror()
+        self.assertNotEqual(0, res_mirror.returncode)
+        res_backup = self._run_backup(stamp="20261219T034500Z")
+        self.assertNotEqual(0, res_backup.returncode)
+        self.assertIn("supernote_icloud_backup_success 0", (self.metrics / "supernote-icloud-backup.prom").read_text())
+
+        # Replace system/ with symlink to an empty real dir; backup must fail closed before pre-bootstrap skip.
+        (sys_dir / "supernote.db").unlink()
+        sys_dir.rmdir()
+        empty_real = self.tmp / "empty-system"
+        empty_real.mkdir()
+        os.symlink(empty_real, sys_dir)
+        res_backup2 = self._run_backup(stamp="20261219T034501Z")
+        self.assertNotEqual(0, res_backup2.returncode)
+
+    def test_mirror_applies_case_only_rename_on_apfs(self):
+        db = self._init_db()
+        self._write_blob("caseblob1", b"daily-bytes")
+        conn = sqlite3.connect(db)
+        conn.executemany(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (?, 1, ?, ?, ?, ?, ?, 'Y', 1000)",
             [
-                sys.executable,
-                str(MIRROR_SCRIPT),
-                "--storage-dir",
-                str(storage),
-                "--mirror-dir",
-                str(state),
-                "--manifest-path",
-                str(state / "mirror-manifest.json"),
-                "--metrics-dir",
-                str(self.metrics),
+                (501, 0, "Note", "Y", 0, None),
+                (502, 501, "work", "Y", 0, None),
+                (503, 502, "daily.note", "N", 11, "caseblob1"),
             ],
-            text=True,
-            capture_output=True,
         )
-        self.assertNotEqual(0, res.returncode)
-        self.assertTrue(db.exists())
+        conn.commit()
+        res1 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res1.returncode, res1.stderr)
+        self.assertEqual(["work"], [p.name for p in (self.mirror / "Note").iterdir()])
+        self.assertEqual(["daily.note"], [p.name for p in (self.mirror / "Note" / "work").iterdir()])
+
+        conn.execute("UPDATE f_user_file SET file_name = 'Work' WHERE id = 502")
+        conn.execute("UPDATE f_user_file SET file_name = 'Daily.note' WHERE id = 503")
+        conn.commit()
+        conn.close()
+        res2 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res2.returncode, res2.stderr)
+        self.assertEqual(["Work"], [p.name for p in (self.mirror / "Note").iterdir()])
+        self.assertEqual(["Daily.note"], [p.name for p in (self.mirror / "Note" / "Work").iterdir()])
 
 
 if __name__ == "__main__":

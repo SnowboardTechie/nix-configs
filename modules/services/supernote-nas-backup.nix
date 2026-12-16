@@ -14,7 +14,6 @@
         identifier = "com.snowboardtechie.supernote-nas-backup-launcher";
         agentLabel = "org.nixos.supernote-nas-backup";
         launcherDir = "/usr/local/libexec/supernote-nas-backup";
-        varPrefix = "snb";
         warning = "re-grant Full Disk Access if backups report Operation not permitted.";
       };
       launcherPath = nasLauncher.launcherPath;

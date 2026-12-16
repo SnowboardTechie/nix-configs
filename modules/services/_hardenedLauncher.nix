@@ -7,13 +7,16 @@
 , identifier
 , agentLabel
 , launcherDir
-, varPrefix
 , warning
 }:
+assert lib.assertMsg
+  (builtins.match "[A-Za-z][A-Za-z0-9-]*" name != null)
+  "_hardenedLauncher: name must be an identifier-safe slug: ${name}";
 assert lib.assertMsg
   (builtins.match "/[A-Za-z0-9._/+-]+" runScriptPath != null)
   "_hardenedLauncher: runScriptPath must be a plain safe path: ${runScriptPath}";
 let
+  varPrefix = lib.replaceStrings [ "-" ] [ "_" ] name;
   homeDir = "/Users/${config.system.primaryUser}";
   launcherSource = ''
     #include <errno.h>

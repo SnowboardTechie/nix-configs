@@ -48,7 +48,12 @@
         && !(lib.hasInfix "\n" s)
         && !(lib.hasInfix "\r" s);
 
-      pathsDisjoint = a: b: a != b && !(lib.hasPrefix "${a}/" b) && !(lib.hasPrefix "${b}/" a);
+      pathsDisjoint = a: b:
+        let
+          al = lib.toLower a;
+          bl = lib.toLower b;
+        in
+        al != bl && !(lib.hasPrefix "${al}/" bl) && !(lib.hasPrefix "${bl}/" al);
 
       configDir = pkgs.writeTextDir "config.yaml" ''
         host: "127.0.0.1"
@@ -75,27 +80,6 @@
           echo "Install with: brew install uv" >&2
           exit 1
         fi
-      '';
-
-      importProbe = ''
-        if [ ! -x "${toolVenvPython}" ]; then
-          echo "IMPORT PROBE: python missing at ${toolVenvPython}" >&2
-          return 1
-        fi
-        if ! "${toolVenvPython}" -c "
-        import supernote.server.app
-        import supernote.server.config
-        import aiosqlite
-        import aiohttp
-        import aiohttp_remotes
-        import sqlalchemy
-        import alembic
-        import prometheus_client
-        " 2>&1; then
-          echo "IMPORT PROBE: supernote install cannot load required modules" >&2
-          return 1
-        fi
-        return 0
       '';
 
       serverRunner = pkgs.writeShellScriptBin "run-supernote-private-cloud" ''
@@ -143,11 +127,25 @@
         NEW_VERSION=$("${uvPath}" tool list 2>/dev/null | awk '$1 == "supernote" {sub(/^v/, "", $2); print $2; exit}' || true)
         echo "New version: ''${NEW_VERSION:-unknown}"
 
-        import_probe() {
-          ${importProbe}
-        }
+        probe_ok=1
+        if [ ! -x "${toolVenvPython}" ]; then
+          echo "IMPORT PROBE: python missing at ${toolVenvPython}" >&2
+          probe_ok=0
+        elif ! "${toolVenvPython}" -c "
+        import supernote.server.app
+        import supernote.server.config
+        import aiosqlite
+        import aiohttp
+        import aiohttp_remotes
+        import sqlalchemy
+        import alembic
+        import prometheus_client
+        " 2>&1; then
+          echo "IMPORT PROBE: supernote install cannot load required modules" >&2
+          probe_ok=0
+        fi
 
-        if ! import_probe; then
+        if [ "$probe_ok" -ne 1 ]; then
           echo "ERROR: New install failed import probe. NOT restarting service." >&2
           if [ -n "$CURRENT_VERSION" ]; then
             echo "Recovery: upgrade-supernote-private-cloud $CURRENT_VERSION" >&2
@@ -166,7 +164,6 @@
         identifier = "com.snowboardtechie.supernote-icloud-backup-launcher";
         agentLabel = "org.nixos.supernote-icloud-backup";
         launcherDir = "/usr/local/libexec/supernote-icloud-backup";
-        varPrefix = "sib";
         warning = "re-grant Documents access if macOS prompts.";
       };
       launcherPath = icloudLauncher.launcherPath;
@@ -203,6 +200,16 @@
           annotations = {
             summary = "Supernote Private Cloud plain-file mirror failed";
             description = "The local mirror of Supernote Private Cloud files failed. See /tmp/supernote-private-cloud-mirror.error.log.";
+          };
+        }
+        {
+          alert = "SupernoteMirrorOverdue";
+          expr = "time() - supernote_mirror_last_success_timestamp_seconds > 3600";
+          "for" = "10m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "Supernote Private Cloud plain-file mirror is overdue";
+            description = "The local mirror of Supernote Private Cloud files last succeeded {{ $value | humanizeDuration }} ago (runs every 15 minutes). See /tmp/supernote-private-cloud-mirror.error.log.";
           };
         }
       ] ++ lib.optionals cfg.icloudBackup.enable [
@@ -393,10 +400,10 @@
               assertion =
                 let
                   d = cfg.icloudBackup.destDir;
-                  internal = [ cfg.stateDir cfg.storageDir cfg.mirrorDir cfg.metricsDir ];
+                  internal = [ cfg.stateDir cfg.storageDir cfg.mirrorDir cfg.metricsDir cfg.icloudBackup.stagingDir ];
                 in
                 lib.all (pathsDisjoint d) internal;
-              message = "services.supernote-private-cloud.icloudBackup.destDir must not overlap stateDir, storageDir, mirrorDir, or metricsDir";
+              message = "services.supernote-private-cloud.icloudBackup.destDir must not overlap stateDir, storageDir, mirrorDir, metricsDir, or stagingDir";
             }
             {
               assertion =

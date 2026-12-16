@@ -206,16 +206,18 @@ stage="checking the configuration"
 case "$KEEP" in '' | *[!0-9]* | 0) fail "KEEP must be a positive integer, got '$KEEP'" ;; esac
 
 ensure_local_dir "$STORAGE_DIR" 700 || fail "unsafe storage directory $STORAGE_DIR"
+[ ! -L "$STORAGE_DIR/system" ] || fail "storage system path must not be a symlink: $STORAGE_DIR/system"
 [ ! -L "$MIRROR_DIR" ] || fail "mirror directory must not be a symlink: $MIRROR_DIR"
 [ ! -L "$DEST_DIR" ] || fail "destination directory must not be a symlink: $DEST_DIR"
 
 db_file="$STORAGE_DIR/system/supernote.db"
+[ ! -L "$db_file" ] || fail "database path must not be a symlink: $db_file"
 if [ ! -e "$db_file" ]; then
   log "Supernote Private Cloud database not initialized yet at $db_file; skipping backup cleanly."
   bootstrapped=0
   exit 0
 fi
-[ ! -L "$db_file" ] && [ -f "$db_file" ] || fail "database path is not a regular file: $db_file"
+[ -f "$db_file" ] || fail "database path is not a regular file: $db_file"
 
 user_table=$("$SQLITE3" -readonly "$db_file" ".timeout 10000" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users';") || fail "could not inspect SQLite schema"
 if [ "$user_table" -eq 0 ]; then

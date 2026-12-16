@@ -26,9 +26,14 @@ from pathlib import Path
 OS_ROOT_SYMLINKS = frozenset({Path("/var"), Path("/tmp"), Path("/etc")})
 
 
+def _nfc_key(s: str) -> str:
+    """Normalize Unicode composition cleanly while preserving letter case."""
+    return unicodedata.normalize("NFC", s)
+
+
 def _apfs_key(s: str) -> str:
     """Normalize Unicode and case the way APFS compares path components."""
-    return unicodedata.normalize("NFC", s).casefold()
+    return _nfc_key(s).casefold()
 
 USER_DATA_BUCKET = "supernote-user-data"
 CATEGORY_CONTAINERS = {"NOTE", "DOCUMENT"}
@@ -54,6 +59,8 @@ def _validate_plain_dir_path(raw: str, label: str) -> Path:
     p = Path(raw)
     if not p.is_absolute():
         raise MirrorError(f"{label} must be an absolute path: {raw}")
+    if len(p.parts) < 2:
+        raise MirrorError(f"{label} must not be filesystem root: {raw}")
     if any(part in ("", ".", "..") for part in p.parts[1:]):
         raise MirrorError(f"{label} must not contain traversal segments: {raw}")
     if "//" in raw:
@@ -74,9 +81,11 @@ def _verify_existing_path_no_symlinks(path: Path) -> None:
 
 def _verify_mirror_disjoint(mirror_dir: Path, protected: list[Path]) -> None:
     """Refuse overlapping mirrorDir and runtime storage/manifest paths before pruning."""
-    mirror_variants = {os.path.normpath(str(mirror_dir)), os.path.realpath(mirror_dir)}
+    mirror_variants = {_apfs_key(os.path.normpath(str(mirror_dir))), _apfs_key(os.path.realpath(mirror_dir))}
+    if "/" in mirror_variants:
+        raise MirrorError(f"mirror-dir must not resolve to filesystem root: {mirror_dir}")
     for item in protected:
-        item_variants = {os.path.normpath(str(item)), os.path.realpath(item)}
+        item_variants = {_apfs_key(os.path.normpath(str(item))), _apfs_key(os.path.realpath(item))}
         for m in mirror_variants:
             for p in item_variants:
                 if m == p or p.startswith(m + "/") or m.startswith(p + "/"):
@@ -310,7 +319,7 @@ def _resolve_vfs(
             if not storage_key or len(storage_key) < 3 or "/" in storage_key or "\\" in storage_key or ".." in storage_key:
                 raise MirrorError(f"invalid storage_key for node {node_id}: {storage_key!r}")
             folded = _apfs_key("/".join(norm_tuple))
-            if norm_tuple in active_files or folded in active_file_norm:
+            if folded in active_file_norm:
                 raise MirrorError(f"duplicate normalized VFS target path: {'/'.join(norm_tuple)}")
             active_file_norm.add(folded)
             for i in range(1, len(norm_tuple)):
@@ -325,7 +334,7 @@ def _resolve_vfs(
 
     # Verify a file path does not collide with a directory path (including NFC/case-folded)
     for file_parts in active_files:
-        if file_parts in active_dirs or _apfs_key("/".join(file_parts)) in active_dir_norm:
+        if _apfs_key("/".join(file_parts)) in active_dir_norm:
             raise MirrorError(f"VFS path collides between file and directory: {'/'.join(file_parts)}")
 
     return active_files, active_dirs
@@ -417,13 +426,13 @@ def _prune_mirror(
             fp = root_p / fname
             if fp.is_symlink():
                 raise MirrorError(f"refusing symlink during prune: {fp}")
-            if _apfs_key(str(fp.relative_to(mirror_dir))) not in active_file_keys:
+            if _nfc_key(str(fp.relative_to(mirror_dir))) not in active_file_keys:
                 fp.unlink()
         for dname in dirnames:
             dp = root_p / dname
             if dp.is_symlink():
                 raise MirrorError(f"refusing symlink dir during prune: {dp}")
-            if _apfs_key(str(dp.relative_to(mirror_dir))) not in active_dir_keys:
+            if _nfc_key(str(dp.relative_to(mirror_dir))) not in active_dir_keys:
                 try:
                     dp.rmdir()
                 except OSError as err:
@@ -434,6 +443,7 @@ def sync_mirror(
     storage_dir: Path,
     mirror_dir: Path,
     manifest_path: Path,
+    metrics_dir: Path,
     user_email: str | None,
 ) -> tuple[int, int]:
     """Run one serialized mirror pass. Returns (bootstrapped, files_count)."""
@@ -442,7 +452,7 @@ def sync_mirror(
     _verify_existing_path_no_symlinks(mirror_dir)
     _ensure_dir_no_symlinks(manifest_path.parent, mode=0o700)
     lock_path = manifest_path.parent / f"{manifest_path.name}.lock"
-    _verify_mirror_disjoint(mirror_dir, [storage_dir, manifest_path, lock_path])
+    _verify_mirror_disjoint(mirror_dir, [storage_dir, manifest_path, lock_path, metrics_dir])
     if lock_path.is_symlink():
         raise MirrorError(f"lock path must not be a symlink: {lock_path}")
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -462,10 +472,12 @@ def _sync_mirror_locked(
     _verify_existing_path_no_symlinks(storage_dir)
     _verify_existing_path_no_symlinks(storage_dir / "system")
     db_path = storage_dir / "system" / "supernote.db"
+    if db_path.is_symlink():
+        raise MirrorError(f"database path must not be a symlink: {db_path}")
     if not db_path.exists():
         _ensure_dir_no_symlinks(mirror_dir, mode=0o700)
         return (0, 0)
-    if db_path.is_symlink() or not db_path.is_file():
+    if not db_path.is_file():
         raise MirrorError(f"database path is not a regular file: {db_path}")
 
     # Query DB in read-only URI mode and close promptly before doing file copies.
@@ -502,13 +514,13 @@ def _sync_mirror_locked(
 
     prior_manifest = _load_manifest(manifest_path)
 
-    # Prune deleted/stale paths BEFORE creating dirs or copying files so file <-> dir
-    # transitions at the same normalized VFS path succeed cleanly.
-    active_file_keys = {_apfs_key(os.path.join(*parts)) for parts in active_files}
-    active_dir_keys = {_apfs_key(os.path.join(*parts)) for parts in active_dirs}
+    # Prune deleted/stale paths (using case-sensitive NFC keys so case-only renames
+    # update on APFS) BEFORE creating dirs or copying files so file <-> dir
+    # transitions at the same VFS path succeed cleanly.
+    active_file_keys = {_nfc_key(os.path.join(*parts)) for parts in active_files}
+    active_dir_keys = {_nfc_key(os.path.join(*parts)) for parts in active_dirs}
     _prune_mirror(mirror_dir, active_file_keys, active_dir_keys)
 
-    # Create active directories.
     for dir_parts in sorted(active_dirs):
         _ensure_dir_no_symlinks(mirror_dir.joinpath(*dir_parts), mode=0o755, root=mirror_dir)
 
@@ -575,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
             storage_dir=storage_dir,
             mirror_dir=mirror_dir,
             manifest_path=manifest_path,
+            metrics_dir=metrics_dir,
             user_email=args.user_email,
         )
         _write_metrics(
