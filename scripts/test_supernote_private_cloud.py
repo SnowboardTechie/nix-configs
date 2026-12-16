@@ -574,6 +574,9 @@ class MirrorAndBackupTests(unittest.TestCase):
             self.assertEqual(0, res.returncode, res.stderr)
 
         self.assertEqual(b"note-bytes", (self.dest / "Files" / "Note" / "Personal Daily.note").read_bytes())
+        # The blob store travels with the DB snapshot so the server can be restored.
+        self.assertEqual(b"note-bytes", (self.dest / "blobs" / "aa" / "aabbcc01").read_bytes())
+        self.assertIn("supernote_icloud_backup_blobs 1", (self.metrics / "supernote-icloud-backup.prom").read_text())
         db_snaps = sorted(p.name for p in (self.dest / "db").iterdir())
         self.assertEqual(["supernote-20261215T034500Z.db.zst", "supernote-20261216T034500Z.db.zst"], db_snaps)
 
@@ -622,6 +625,53 @@ class MirrorAndBackupTests(unittest.TestCase):
         conn.close()
         res = self._run_mirror("--user-email", "bryan@example.com")
         self.assertNotEqual(0, res.returncode)
+
+    def test_mirror_rejects_case_and_unicode_directory_collisions(self):
+        for idx, (first, second) in enumerate((("work", "Work"), ("Caf\u00e9", "Cafe\u0301"))):
+            with self.subTest(first=first, second=second):
+                if (self.storage / "system").exists():
+                    subprocess.run(["rm", "-rf", str(self.storage), str(self.mirror), str(self.manifest)], check=True)
+                db = self._init_db()
+                self._write_blob(f"dircol{idx}a", b"a")
+                self._write_blob(f"dircol{idx}b", b"b")
+                conn = sqlite3.connect(db)
+                conn.executemany(
+                    "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (?, 1, ?, ?, ?, ?, ?, 'Y', 1)",
+                    [
+                        (601, 0, "Note", "Y", 0, None),
+                        (602, 601, first, "Y", 0, None),
+                        (603, 601, second, "Y", 0, None),
+                        (604, 602, "a.note", "N", 1, f"dircol{idx}a"),
+                        (605, 603, "b.note", "N", 1, f"dircol{idx}b"),
+                    ],
+                )
+                conn.commit()
+                conn.close()
+                res = self._run_mirror("--user-email", "bryan@example.com")
+                self.assertNotEqual(0, res.returncode)
+                self.assertIn("duplicate normalized VFS directory path", res.stderr)
+                self.assertFalse((self.mirror / "Note").exists())
+
+    def test_mirror_allows_files_sharing_a_directory(self):
+        db = self._init_db()
+        self._write_blob("shared01", b"one")
+        self._write_blob("shared02", b"two")
+        conn = sqlite3.connect(db)
+        conn.executemany(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (?, 1, ?, ?, ?, ?, ?, 'Y', 1)",
+            [
+                (701, 0, "NOTE", "Y", 0, None),
+                (702, 701, "Note", "Y", 0, None),
+                (703, 702, "work", "Y", 0, None),
+                (704, 703, "a.note", "N", 3, "shared01"),
+                (705, 703, "b.note", "N", 3, "shared02"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        res = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertEqual(["a.note", "b.note"], sorted(p.name for p in (self.mirror / "Note" / "work").iterdir()))
 
     def test_mirror_handles_file_dir_vfs_transitions(self):
         db = self._init_db()

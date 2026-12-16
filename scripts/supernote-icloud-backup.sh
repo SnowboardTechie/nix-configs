@@ -5,7 +5,10 @@
 # 2. Takes an online SQLite backup (`supernote.db`), checks `PRAGMA quick_check`,
 #    zstd-compresses + tests (`zstd -t`), verifies SHA-256 readback into `db/`,
 #    and retains KEEP stamped DB snapshots.
-# 3. Writes Prometheus textfile metrics to `$METRICS_DIR/supernote-icloud-backup.prom`.
+# 3. Copies the server's blob store (`supernote-user-data/`) into `blobs/`, so
+#    the newest `db/` snapshot plus `blobs/` restores the server as upstream
+#    documents (`Files/` stays the human-readable copy).
+# 4. Writes Prometheus textfile metrics to `$METRICS_DIR/supernote-icloud-backup.prom`.
 set -euo pipefail
 set -C
 umask 077
@@ -35,6 +38,7 @@ work_made=0
 bootstrapped=0
 db_bytes=0
 files_count=0
+blobs_count=0
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { stage="$1"; log "ERROR: $1" >&2; exit 1; }
@@ -127,6 +131,9 @@ write_metrics() {
         echo "# HELP supernote_icloud_backup_files Number of plain files synced to iCloud Drive."
         echo "# TYPE supernote_icloud_backup_files gauge"
         echo "supernote_icloud_backup_files $files_count"
+        echo "# HELP supernote_icloud_backup_blobs Number of server blob-store files synced to iCloud Drive."
+        echo "# TYPE supernote_icloud_backup_blobs gauge"
+        echo "supernote_icloud_backup_blobs $blobs_count"
       fi
     } > "$tmp_prom"
   ); then
@@ -209,6 +216,8 @@ ensure_local_dir "$STORAGE_DIR" 700 || fail "unsafe storage directory $STORAGE_D
 [ ! -L "$STORAGE_DIR/system" ] || fail "storage system path must not be a symlink: $STORAGE_DIR/system"
 [ ! -L "$MIRROR_DIR" ] || fail "mirror directory must not be a symlink: $MIRROR_DIR"
 [ ! -L "$DEST_DIR" ] || fail "destination directory must not be a symlink: $DEST_DIR"
+BLOB_DIR="$STORAGE_DIR/supernote-user-data"
+[ ! -L "$BLOB_DIR" ] || fail "blob store must not be a symlink: $BLOB_DIR"
 
 db_file="$STORAGE_DIR/system/supernote.db"
 [ ! -L "$db_file" ] || fail "database path must not be a symlink: $db_file"
@@ -266,29 +275,26 @@ stage="publishing to iCloud Drive"
 ensure_local_dir "$DEST_DIR" 700 || fail "cannot prepare $DEST_DIR (allow Documents access for the launcher if macOS prompts)"
 ensure_local_dir "$DEST_DIR/Files" 755 || fail "cannot prepare $DEST_DIR/Files"
 ensure_local_dir "$DEST_DIR/db" 700 || fail "cannot prepare $DEST_DIR/db"
+ensure_local_dir "$DEST_DIR/blobs" 700 || fail "cannot prepare $DEST_DIR/blobs"
 
-# Refuse symlinks inside DEST_DIR/Files or DEST_DIR/db before syncing.
-if [ -n "$(find "$DEST_DIR/Files" "$DEST_DIR/db" -type l 2>/dev/null | head -n 1)" ]; then
+# Refuse symlinks inside DEST_DIR/Files, DEST_DIR/db or DEST_DIR/blobs before syncing.
+if [ -n "$(find "$DEST_DIR/Files" "$DEST_DIR/db" "$DEST_DIR/blobs" -type l 2>/dev/null | head -n 1)" ]; then
   fail "refusing pre-existing symlink under $DEST_DIR"
 fi
 
-# Hold the mirror flock across rsync so a concurrent launchd mirror run cannot mutate files or leave .*.tmp.* behind.
-"$PYTHON" - "${MANIFEST_PATH}.lock" "$RSYNC" -a --delete --no-links --exclude='.DS_Store' --exclude='.*.tmp.*' "$MIRROR_DIR/" "$DEST_DIR/Files/" <<'PY' || fail "rsync of mirrored files failed"
-import fcntl
-import os
-import subprocess
-import sys
-
-lock_path = sys.argv[1]
-cmd = sys.argv[2:]
-fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-try:
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    raise SystemExit(subprocess.run(cmd).returncode)
-finally:
-    os.close(fd)
-PY
+# Hold the mirror's flock (macOS lockf(1) uses flock(2)) across rsync so a concurrent
+# launchd mirror run cannot mutate files or leave .*.tmp.* behind.
+[ ! -L "${MANIFEST_PATH}.lock" ] || fail "mirror lock must not be a symlink: ${MANIFEST_PATH}.lock"
+/usr/bin/lockf -k "${MANIFEST_PATH}.lock" "$RSYNC" -a --delete --no-links --exclude='.DS_Store' --exclude='.*.tmp.*' "$MIRROR_DIR/" "$DEST_DIR/Files/" || fail "rsync of mirrored files failed"
 files_count=$(find "$DEST_DIR/Files" -type f 2>/dev/null | wc -l | tr -d ' ')
+
+# Blob store, copied after the DB snapshot so blobs it references are present; only a
+# blob purged in the minutes between the two steps can be missing from this run.
+stage="copying the blob store"
+if [ -d "$BLOB_DIR" ]; then
+  "$RSYNC" -a --delete --no-links --exclude='.DS_Store' "$BLOB_DIR/" "$DEST_DIR/blobs/" || fail "rsync of the blob store failed"
+fi
+blobs_count=$(find "$DEST_DIR/blobs" -type f 2>/dev/null | wc -l | tr -d ' ')
 
 partial_db="$DEST_DIR/db/.partial-${db_archive_name}"
 final_db="$DEST_DIR/db/$db_archive_name"
@@ -327,4 +333,4 @@ for name in ${partials[@]+"${partials[@]}"}; do
 done
 
 stage="done"
-log "Published $files_count files + $db_archive_name ($db_bytes bytes) to $DEST_DIR."
+log "Published $files_count files + $blobs_count blobs + $db_archive_name ($db_bytes bytes) to $DEST_DIR."

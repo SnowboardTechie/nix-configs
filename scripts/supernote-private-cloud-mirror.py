@@ -114,21 +114,10 @@ def _ensure_dir_no_symlinks(path: Path, mode: int = 0o700, root: Path | None = N
                 elif not cur.is_dir():
                     raise MirrorError(f"expected directory at {cur}")
     else:
-        ancestors = list(reversed(path.parents)) + [path]
-        missing: list[Path] = []
-        for idx, seg in enumerate(ancestors):
-            if seg == Path("/") or seg in OS_ROOT_SYMLINKS:
-                continue
-            if seg.is_symlink():
-                raise MirrorError(f"path must not be or traverse a symlink: {seg}")
-            if seg.exists():
-                if not seg.is_dir():
-                    raise MirrorError(f"expected directory at {seg}")
-            else:
-                missing = ancestors[idx:]
-                break
-        for i, d in enumerate(missing):
-            d.mkdir(mode=mode if i == len(missing) - 1 else 0o755)
+        _verify_existing_path_no_symlinks(path)
+        if not path.exists():
+            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            path.mkdir(mode=mode)
     if path.is_symlink() or not path.is_dir():
         raise MirrorError(f"expected non-symlink directory at {path}")
 
@@ -298,7 +287,18 @@ def _resolve_vfs(
     active_files: dict[tuple[str, ...], dict] = {}
     active_file_norm: set[str] = set()
     active_dirs: set[tuple[str, ...]] = set()
-    active_dir_norm: set[str] = set()
+    active_dir_norm: dict[str, tuple[str, ...]] = {}
+
+    def add_dir(prefix: tuple[str, ...]) -> None:
+        # Distinct VFS folders that fold to one APFS name would silently merge on disk.
+        folded_dir = _apfs_key("/".join(prefix))
+        existing = active_dir_norm.get(folded_dir)
+        if existing is not None and existing != prefix:
+            raise MirrorError(
+                f"duplicate normalized VFS directory path: {'/'.join(prefix)} collides with {'/'.join(existing)}"
+            )
+        active_dir_norm[folded_dir] = prefix
+        active_dirs.add(prefix)
 
     for node_id, (_, _, is_folder, size, storage_key, update_time) in nodes.items():
         raw_segments = resolve_chain(node_id)
@@ -312,9 +312,7 @@ def _resolve_vfs(
             if len(norm_tuple) == 1 and norm_tuple[0] in CATEGORY_CONTAINERS:
                 continue
             for i in range(1, len(norm_tuple) + 1):
-                prefix = norm_tuple[:i]
-                active_dirs.add(prefix)
-                active_dir_norm.add(_apfs_key("/".join(prefix)))
+                add_dir(norm_tuple[:i])
         else:
             if not storage_key or len(storage_key) < 3 or "/" in storage_key or "\\" in storage_key or ".." in storage_key:
                 raise MirrorError(f"invalid storage_key for node {node_id}: {storage_key!r}")
@@ -323,9 +321,7 @@ def _resolve_vfs(
                 raise MirrorError(f"duplicate normalized VFS target path: {'/'.join(norm_tuple)}")
             active_file_norm.add(folded)
             for i in range(1, len(norm_tuple)):
-                prefix = norm_tuple[:i]
-                active_dirs.add(prefix)
-                active_dir_norm.add(_apfs_key("/".join(prefix)))
+                add_dir(norm_tuple[:i])
             active_files[norm_tuple] = {
                 "storage_key": storage_key,
                 "size": size,
@@ -469,8 +465,6 @@ def _sync_mirror_locked(
     manifest_path: Path,
     user_email: str | None,
 ) -> tuple[int, int]:
-    _verify_existing_path_no_symlinks(storage_dir)
-    _verify_existing_path_no_symlinks(storage_dir / "system")
     db_path = storage_dir / "system" / "supernote.db"
     if db_path.is_symlink():
         raise MirrorError(f"database path must not be a symlink: {db_path}")

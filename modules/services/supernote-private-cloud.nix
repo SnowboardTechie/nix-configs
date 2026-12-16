@@ -45,7 +45,6 @@
         && !(lib.hasInfix "/../" "${s}/")
         && !(lib.hasInfix "/./" "${s}/")
         && !(lib.hasInfix "//" s)
-        && !(lib.hasInfix "\n" s)
         && !(lib.hasInfix "\r" s);
 
       pathsDisjoint = a: b:
@@ -351,7 +350,7 @@
             type = lib.types.strMatching "/[^\n]+";
             default = "${homeDir}/Documents/Supernote Private Cloud";
             defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/Documents/Supernote Private Cloud"'';
-            description = "Destination folder inside iCloud-synced Documents holding `Files/` and `db/`.";
+            description = "Destination folder inside iCloud-synced Documents holding `Files/`, `db/` and `blobs/`.";
           };
 
           stagingDir = lib.mkOption {

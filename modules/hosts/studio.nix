@@ -192,11 +192,7 @@
       destDir = "/Users/bryan/NAS/Bryan/Backups/pi-bots";
     };
 
-    # Supernote Partner NAS backup: retired 2026-12-16 in favor of Studio's
-    # self-hosted Open Private Cloud (`services.supernote-private-cloud` with
-    # verified daily iCloud Drive backup) while Unraid `user_cache` stays
-    # unfixed and macOS Supernote Partner does not sync in the background.
-    # Keep imported with `enable = false` as the rollback path.
+    # Retired 2026-12-16 for services.supernote-private-cloud; kept imported for rollback.
     services.supernote-nas-backup = {
       enable = false;
       mountPoint = "/Users/bryan/NAS/Bryan";
