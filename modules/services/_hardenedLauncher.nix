@@ -9,8 +9,6 @@
 , launcherDir
 , varPrefix
 , warning
-, bootoutIterations ? 25
-, bootoutSleep ? "0.2"
 }:
 assert lib.assertMsg
   (builtins.match "/[A-Za-z0-9._/+-]+" runScriptPath != null)
@@ -103,7 +101,7 @@ let
   uidVar = "${varPrefix}_uid";
 in
 {
-  inherit launcher launcherPath;
+  inherit launcherPath;
   activation = lib.mkAfter ''
     /usr/bin/install -d -m 0755 -o root -g wheel "${launcherDir}"
     ${revVar}=$(/bin/cat "${launcherStamp}" 2>/dev/null || true)
@@ -123,10 +121,10 @@ in
       ${uidVar}=$(/usr/bin/id -u ${lib.escapeShellArg config.system.primaryUser} 2>/dev/null || true)
       if [ -n "''$${uidVar}" ]; then
         /bin/launchctl bootout "gui/''$${uidVar}/${agentLabel}" >/dev/null 2>&1 || true
-        # Wait briefly for bootout so userLaunchd reloads a fresh cdhash.
-        for _ in $(/usr/bin/seq 1 ${toString bootoutIterations}); do
+        # Wait up to 70s for bootout so userLaunchd reloads a fresh cdhash.
+        for _ in $(/usr/bin/seq 1 140); do
           /bin/launchctl print "gui/''$${uidVar}/${agentLabel}" >/dev/null 2>&1 || break
-          /bin/sleep ${bootoutSleep}
+          /bin/sleep 0.5
         done
       fi
       /bin/rm -f ${lib.escapeShellArg "${homeDir}/Library/LaunchAgents/${agentLabel}.plist"}

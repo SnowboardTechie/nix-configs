@@ -239,7 +239,6 @@ if [ -n "$USER_EMAIL" ]; then
   mirror_cmd+=(--user-email "$USER_EMAIL")
 fi
 "${mirror_cmd[@]}" || fail "mirror refresh failed"
-files_count=$(find "$MIRROR_DIR" -type f 2>/dev/null | wc -l | tr -d ' ')
 
 # --- step B: online SQLite backup & verify ---------------------------------
 WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"

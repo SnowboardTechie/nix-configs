@@ -223,7 +223,10 @@ class ModuleTests(unittest.TestCase):
         rule_file = prom_cfg["rule_files"][0]
         check = subprocess.run([realised()["promtool"], "check", "rules", rule_file], text=True, capture_output=True)
         self.assertEqual(0, check.returncode, check.stderr)
-        all_rules = {r["alert"] for g in json.loads(Path(rule_file).read_text())["groups"] for r in g["rules"]}
+        all_rules = {}
+        for g in json.loads(Path(rule_file).read_text())["groups"]:
+            for r in g["rules"]:
+                all_rules[r["alert"]] = r
         for alert_name in (
             "SupernoteMirrorFailed",
             "SupernoteIcloudBackupFailed",
@@ -231,6 +234,10 @@ class ModuleTests(unittest.TestCase):
             "SupernoteIcloudBackupMissing",
         ):
             self.assertIn(alert_name, all_rules)
+        self.assertEqual(
+            "time() - supernote_icloud_backup_last_success_timestamp_seconds > 93600",
+            all_rules["SupernoteIcloudBackupOverdue"]["expr"],
+        )
 
         # Verify hardened C launcher binary & /etc/supernote-icloud-backup/run.sh
         run_sh = Path(realised()["etcRun"])
@@ -298,6 +305,7 @@ class ModuleTests(unittest.TestCase):
             ('{ services.supernote-private-cloud.mirrorDir = lib.mkForce "/Users/bryan/mirror dir"; }', "normalized absolute paths"),
             ('{ services.supernote-private-cloud.icloudBackup.destDir = lib.mkForce "/Users/bryan/../escape"; }', "plain runtime absolute path"),
             ('{ services.supernote-private-cloud.icloudBackup.destDir = lib.mkForce "/Users/bryan/.local/state/supernote-private-cloud/mirror/sub"; }', "must not overlap"),
+            ('{ services.supernote-private-cloud.mirrorDir = lib.mkForce "/Users/bryan/.local/state/supernote-private-cloud"; }', "must not equal or overlap"),
             ('{ services.supernote-private-cloud.userEmail = lib.mkForce "bad email"; }', "without whitespace"),
         ):
             with self.subTest(extra=extra):
@@ -697,6 +705,84 @@ class MirrorAndBackupTests(unittest.TestCase):
             os.close(fd)
         stdout, stderr = proc.communicate(timeout=10)
         self.assertEqual(0, proc.returncode, stdout + stderr)
+
+    def test_mirror_rejects_symlink_storage_paths(self):
+        real_storage = self.tmp / "real-storage"
+        (real_storage / "system").mkdir(parents=True)
+        sym_parent = self.tmp / "sym-storage-parent"
+        os.symlink(real_storage, sym_parent)
+        res1 = subprocess.run(
+            [
+                sys.executable,
+                str(MIRROR_SCRIPT),
+                "--storage-dir",
+                str(sym_parent / "child"),
+                "--mirror-dir",
+                str(self.mirror),
+                "--manifest-path",
+                str(self.manifest),
+                "--metrics-dir",
+                str(self.metrics),
+            ],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(0, res1.returncode)
+
+        self._init_db()
+        real_sys = self.tmp / "real-system"
+        real_sys.mkdir()
+        (real_sys / "supernote.db").write_bytes((self.storage / "system" / "supernote.db").read_bytes())
+        subprocess.run(["rm", "-rf", str(self.storage / "system")], check=True)
+        os.symlink(real_sys, self.storage / "system")
+        res2 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertNotEqual(0, res2.returncode)
+
+    def test_mirror_preserves_existing_files_when_blob_is_missing(self):
+        db = self._init_db()
+        self._write_blob("goodblob1", b"keep-me")
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "INSERT INTO f_user_file (id, user_id, directory_id, file_name, is_folder, size, storage_key, is_active, update_time) VALUES (401, 1, 0, 'Keep.note', 'N', 7, 'goodblob1', 'Y', 1000)"
+        )
+        conn.commit()
+        res1 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertEqual(0, res1.returncode, res1.stderr)
+        self.assertTrue((self.mirror / "Keep.note").is_file())
+
+        # Rename to a missing blob; mirror must fail WITHOUT deleting Keep.note.
+        conn.execute("UPDATE f_user_file SET file_name = 'Missing.note', storage_key = 'nob1ob999' WHERE id = 401")
+        conn.commit()
+        conn.close()
+        res2 = self._run_mirror("--user-email", "bryan@example.com")
+        self.assertNotEqual(0, res2.returncode)
+        self.assertEqual(b"keep-me", (self.mirror / "Keep.note").read_bytes())
+
+    def test_mirror_refuses_overlapping_storage_and_mirror_dir(self):
+        state = self.tmp / "state"
+        storage = state / "storage"
+        sys_dir = storage / "system"
+        sys_dir.mkdir(parents=True)
+        db = sys_dir / "supernote.db"
+        db.write_bytes(b"placeholder")
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(MIRROR_SCRIPT),
+                "--storage-dir",
+                str(storage),
+                "--mirror-dir",
+                str(state),
+                "--manifest-path",
+                str(state / "mirror-manifest.json"),
+                "--metrics-dir",
+                str(self.metrics),
+            ],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(0, res.returncode)
+        self.assertTrue(db.exists())
 
 
 if __name__ == "__main__":

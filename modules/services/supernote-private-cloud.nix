@@ -48,6 +48,8 @@
         && !(lib.hasInfix "\n" s)
         && !(lib.hasInfix "\r" s);
 
+      pathsDisjoint = a: b: a != b && !(lib.hasPrefix "${a}/" b) && !(lib.hasPrefix "${b}/" a);
+
       configDir = pkgs.writeTextDir "config.yaml" ''
         host: "127.0.0.1"
         port: ${toString cfg.port}
@@ -215,7 +217,7 @@
         }
         {
           alert = "SupernoteIcloudBackupOverdue";
-          expr = "(supernote_icloud_backup_bootstrapped == 1) and ((time() - supernote_icloud_backup_last_success_timestamp_seconds) > ${toString (26 * 3600)})";
+          expr = "time() - supernote_icloud_backup_last_success_timestamp_seconds > ${toString (26 * 3600)}";
           "for" = "1h";
           labels = { severity = "warning"; };
           annotations = {
@@ -393,8 +395,22 @@
                   d = cfg.icloudBackup.destDir;
                   internal = [ cfg.stateDir cfg.storageDir cfg.mirrorDir cfg.metricsDir ];
                 in
-                lib.all (p: d != p && !(lib.hasPrefix "${p}/" d) && !(lib.hasPrefix "${d}/" p)) internal;
+                lib.all (pathsDisjoint d) internal;
               message = "services.supernote-private-cloud.icloudBackup.destDir must not overlap stateDir, storageDir, mirrorDir, or metricsDir";
+            }
+            {
+              assertion =
+                let
+                  protected = [
+                    cfg.storageDir
+                    cfg.metricsDir
+                    cfg.icloudBackup.stagingDir
+                    "${cfg.stateDir}/mirror-manifest.json"
+                    "${cfg.stateDir}/mirror-manifest.json.lock"
+                  ];
+                in
+                lib.all (pathsDisjoint cfg.mirrorDir) protected;
+              message = "services.supernote-private-cloud.mirrorDir must not equal or overlap storageDir, metricsDir, stagingDir, or mirror-manifest.json";
             }
             {
               assertion = cfg.userEmail == null || (cfg.userEmail != "" && builtins.match "[^[:space:]]+" cfg.userEmail != null);

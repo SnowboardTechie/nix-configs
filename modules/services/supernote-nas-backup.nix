@@ -15,8 +15,6 @@
         agentLabel = "org.nixos.supernote-nas-backup";
         launcherDir = "/usr/local/libexec/supernote-nas-backup";
         varPrefix = "snb";
-        bootoutIterations = 140;
-        bootoutSleep = "0.5";
         warning = "re-grant Full Disk Access if backups report Operation not permitted.";
       };
       launcherPath = nasLauncher.launcherPath;

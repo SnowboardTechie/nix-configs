@@ -61,6 +61,28 @@ def _validate_plain_dir_path(raw: str, label: str) -> Path:
     return p
 
 
+def _verify_existing_path_no_symlinks(path: Path) -> None:
+    """Refuse symlinks on any existing ancestor or target component without creating directories."""
+    for seg in list(reversed(path.parents)) + [path]:
+        if seg == Path("/") or seg in OS_ROOT_SYMLINKS:
+            continue
+        if seg.is_symlink():
+            raise MirrorError(f"path must not be or traverse a symlink: {seg}")
+        if not seg.exists():
+            break
+
+
+def _verify_mirror_disjoint(mirror_dir: Path, protected: list[Path]) -> None:
+    """Refuse overlapping mirrorDir and runtime storage/manifest paths before pruning."""
+    mirror_variants = {os.path.normpath(str(mirror_dir)), os.path.realpath(mirror_dir)}
+    for item in protected:
+        item_variants = {os.path.normpath(str(item)), os.path.realpath(item)}
+        for m in mirror_variants:
+            for p in item_variants:
+                if m == p or p.startswith(m + "/") or m.startswith(p + "/"):
+                    raise MirrorError(f"mirror-dir {mirror_dir} overlaps protected path {item}")
+
+
 def _ensure_dir_no_symlinks(path: Path, mode: int = 0o700, root: Path | None = None) -> None:
     """Create directories if needed while refusing symlinks along every created/verified segment."""
     if path.is_symlink():
@@ -415,8 +437,12 @@ def sync_mirror(
     user_email: str | None,
 ) -> tuple[int, int]:
     """Run one serialized mirror pass. Returns (bootstrapped, files_count)."""
+    _verify_existing_path_no_symlinks(storage_dir)
+    _verify_existing_path_no_symlinks(storage_dir / "system")
+    _verify_existing_path_no_symlinks(mirror_dir)
     _ensure_dir_no_symlinks(manifest_path.parent, mode=0o700)
     lock_path = manifest_path.parent / f"{manifest_path.name}.lock"
+    _verify_mirror_disjoint(mirror_dir, [storage_dir, manifest_path, lock_path])
     if lock_path.is_symlink():
         raise MirrorError(f"lock path must not be a symlink: {lock_path}")
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -433,6 +459,8 @@ def _sync_mirror_locked(
     manifest_path: Path,
     user_email: str | None,
 ) -> tuple[int, int]:
+    _verify_existing_path_no_symlinks(storage_dir)
+    _verify_existing_path_no_symlinks(storage_dir / "system")
     db_path = storage_dir / "system" / "supernote.db"
     if not db_path.exists():
         _ensure_dir_no_symlinks(mirror_dir, mode=0o700)
@@ -454,9 +482,23 @@ def _sync_mirror_locked(
     _ensure_dir_no_symlinks(mirror_dir, mode=0o700)
     _verify_existing_tree_no_symlinks(mirror_dir)
 
-    blob_root = (storage_dir / USER_DATA_BUCKET).resolve()
-    if storage_dir.is_symlink() or (storage_dir / USER_DATA_BUCKET).is_symlink():
-        raise MirrorError(f"storage blob directory must not be a symlink: {storage_dir / USER_DATA_BUCKET}")
+    blob_root = storage_dir / USER_DATA_BUCKET
+    _verify_existing_path_no_symlinks(blob_root)
+    if blob_root.exists() and not blob_root.is_dir():
+        raise MirrorError(f"storage blob directory must be a real directory: {blob_root}")
+
+    # Pre-validate all target blobs BEFORE pruning so a failing run leaves mirror_dir intact.
+    validated_blobs: dict[tuple[str, ...], Path] = {}
+    for file_parts, meta in active_files.items():
+        rel_str = "/".join(file_parts)
+        storage_key = meta["storage_key"]
+        prefix_dir = blob_root / storage_key[:2]
+        if prefix_dir.is_symlink() or not prefix_dir.exists() or not prefix_dir.is_dir():
+            raise MirrorError(f"invalid or missing blob prefix directory for {rel_str}: {prefix_dir}")
+        raw_blob = prefix_dir / storage_key
+        if raw_blob.is_symlink() or not raw_blob.exists() or not raw_blob.is_file():
+            raise MirrorError(f"missing or symlinked blob for {rel_str}: {raw_blob}")
+        validated_blobs[file_parts] = raw_blob
 
     prior_manifest = _load_manifest(manifest_path)
 
@@ -474,12 +516,7 @@ def _sync_mirror_locked(
     for file_parts, meta in sorted(active_files.items()):
         rel_str = "/".join(file_parts)
         storage_key = meta["storage_key"]
-        blob_path = (blob_root / storage_key[:2] / storage_key).resolve()
-        if not blob_path.is_relative_to(blob_root) or not blob_path.exists():
-            raise MirrorError(f"missing blob for {rel_str}: {storage_key}")
-        raw_blob = storage_dir / USER_DATA_BUCKET / storage_key[:2] / storage_key
-        if raw_blob.is_symlink() or not raw_blob.is_file():
-            raise MirrorError(f"blob must be a regular file (not symlink): {raw_blob}")
+        raw_blob = validated_blobs[file_parts]
 
         dst_path = mirror_dir.joinpath(*file_parts)
         _ensure_dir_no_symlinks(dst_path.parent, mode=0o755, root=mirror_dir)
