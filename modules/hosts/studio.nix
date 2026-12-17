@@ -3,7 +3,7 @@
 # Features: fonts, nix-settings, zsh, homebrew, editors, git, cli-tools, personal desktop
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
-# watchdog, smb-mount, iCloud backup, Artifact Shelf, SGG Rex host,
+# watchdog, scheduled Nix GC, smb-mount, iCloud backup, Artifact Shelf, SGG Rex host,
 # Studio Ops Rex host, Planning Rex host, Manta bridge, Supernote Private Cloud
 # (Dashy and supernote-nas-backup retired, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
@@ -31,6 +31,7 @@
       open-webui
       monitoring
       fseventsd-watchdog
+      nix-gc
       nas-storage-health
       nas-mounts
       smb-mount
@@ -639,6 +640,11 @@
     # dashboard and restarts it after 15 minutes over a limit, at most hourly.
     # Defaults: restart above 2 GiB or 90% of a core, warn above 1 GiB or 80%.
     services.fseventsd-watchdog.enable = true;
+
+    # Weekly Nix garbage collection (Sunday 04:30): prunes nix-darwin system
+    # generations beyond the newest 10 and runs `nix store gc` so unreferenced
+    # store paths and old rollbacks do not grow without bound under Determinate Nix.
+    services.nix-gc.enable = true;
 
     # NAS storage health: alert on new btrfs device errors from the NAS's
     # node_exporter (the unraid-node job above) and when the backup share stops
