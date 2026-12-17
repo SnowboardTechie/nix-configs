@@ -736,6 +736,32 @@
         }
       ];
 
+      # The SGG Rex Agent Tabs reconciler: a pass every intervalSeconds, so
+      # a failure or a stall shows within minutes.
+      sggAgentTabsRules = [
+        {
+          alert = "SggAgentTabsFailed";
+          expr = "sgg_agent_tabs_success == 0";
+          "for" = "10m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "The SGG Agent Tabs reconciler is failing";
+            description = "For 10 minutes the SGG Agent Tabs reconciler's passes have failed, so Meeting Prep, teammate PR pre-review, returned Manta markup and Morning Brief tabs in the `${cfg.sggAgentTabs.sessionLabel}` Rex session on sgg-rex are not being opened or resumed. Look at /tmp/pi-durable-sgg-agent-tabs.error.log, then run `sgg-agent-tabs doctor` (sgg-rex reachable, agent-config.json parsed, manta-review reachable, SGG prep healthy).";
+          };
+        }
+        {
+          alert = "SggAgentTabsOverdue";
+          # Every ${toString cfg.sggAgentTabs.intervalSeconds} s by default: 15 minutes is several missed passes.
+          expr = "time() - sgg_agent_tabs_last_success_timestamp_seconds > 900";
+          "for" = "10m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "No successful SGG Agent Tabs reconcile in over 15 minutes";
+            description = "The last successful SGG Agent Tabs reconcile is {{ $value | humanizeDuration }} old (scheduled every ${toString cfg.sggAgentTabs.intervalSeconds} s). Check the agent is loaded and running with `launchctl print gui/$(id -u)/org.nixos.pi-durable-sgg-agent-tabs`, then look at /tmp/pi-durable-sgg-agent-tabs.error.log and run `sgg-agent-tabs doctor`.";
+          };
+        }
+      ];
+
       # The VM supervisor (proxies runbook §11): its metrics, one file per
       # workspace, and the alerts on them. It reconciles every 5 minutes and
       # checks each VM's health every 30 s, restarting it after 3 failures.
@@ -1891,6 +1917,72 @@
             default = "${home}/.local/state/supernote-private-cloud/metrics";
             defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/supernote-private-cloud/metrics"'';
             description = "node_exporter textfile directory for `sgg_manta_synthesis_*` metrics (`--metrics-dir`).";
+          };
+        };
+
+        sggAgentTabs = {
+          enable = lib.mkEnableOption ''
+            the host-side SGG Rex Agent Tabs reconciler (`org.nixos.pi-durable-sgg-agent-tabs`):
+            reconciles Meeting Prep, teammate human PR pre-reviews, returned SGG
+            Manta markups, and daily Morning Brief tabs in the `SGG Agent Tabs`
+            Rex session on `sgg-rex`'';
+          intervalSeconds = lib.mkOption {
+            type = lib.types.int;
+            default = 120;
+            description = "Launchd StartInterval (seconds) between reconcile passes; at least 60.";
+          };
+          sessionLabel = lib.mkOption {
+            type = lib.types.str;
+            default = "SGG Agent Tabs";
+            description = "The Rex session on sgg-rex the agent tabs live in (`--session`).";
+          };
+          rexSocketPath = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/sgg-rex/server.sock";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/sgg-rex/server.sock"'';
+            description = "sgg-rex's Unix socket (`--rex-server unix://<path>`).";
+          };
+          prepDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/sgg-host/prep";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/sgg-host/prep"'';
+            description = "The host SGG prep snapshot directory the reconciler reads (`--prep-dir`).";
+          };
+          privateDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/sgg-prep-host";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/sgg-prep-host"'';
+            description = "The host-only SGG prep directory (drill-down context), never mounted into a VM (`--private-dir`).";
+          };
+          stateDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/sgg-prep-host/agent-tabs";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/sgg-prep-host/agent-tabs"'';
+            description = "Host-only reconciler state (`state.json`, briefings, Pi sessions), never mounted into a VM (`--state-dir`).";
+          };
+          vaultDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/code/sgg/vault";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/code/sgg/vault"'';
+            description = "The sgg vault (`--vault-dir`).";
+          };
+          sggCheckoutDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/code/sgg";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/code/sgg"'';
+            description = "The sgg workspace checkout agent tabs start in (`--sgg-dir`).";
+          };
+          agentConfigPath = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/code/dotfiles/dot-agents/agent-config.json";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/code/dotfiles/dot-agents/agent-config.json"'';
+            description = "The harness and model roles file (`--agent-config`).";
+          };
+          metricsDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/supernote-private-cloud/metrics";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/supernote-private-cloud/metrics"'';
+            description = "node_exporter textfile directory for `sgg_agent_tabs_*` metrics (`--metrics-dir`).";
           };
         };
       };
@@ -3177,6 +3269,115 @@
             services.monitoring = {
               nodeExporter.textfileDirectories = [ cfg.sggMantaSynthesis.metricsDir ];
               extraAlertRules = sggMantaSynthesisRules;
+            };
+          })
+        ]))
+
+        # Independent of `enable` (the paused host SGG service): a host job on
+        # Nix's Node every intervalSeconds, plus the `sgg-agent-tabs` command
+        # sgg-tui, sgg-rex-host.sh and interactive shells call. PATH carries
+        # ~/.local/bin (pi, manta-review, rex), Homebrew (agy, gh, git) and the
+        # system profile. Nothing secret in the plist, the wrapper or the store.
+        (lib.mkIf cfg.sggAgentTabs.enable (lib.mkMerge [
+          {
+            assertions = [
+              {
+                assertion = cfg.sggAgentTabs.intervalSeconds >= 60;
+                message = "services.pi-durable.sggAgentTabs.intervalSeconds must be at least 60 seconds";
+              }
+              {
+                assertion = builtins.match "[^[:cntrl:]]+" cfg.sggAgentTabs.sessionLabel != null
+                  && !lib.hasPrefix "-" cfg.sggAgentTabs.sessionLabel;
+                message = "services.pi-durable.sggAgentTabs.sessionLabel must be non-empty, must not start with `-` and must not contain control characters or newlines";
+              }
+              {
+                assertion = lib.all isSafeAbsolutePath [
+                  cfg.sggAgentTabs.rexSocketPath
+                  cfg.sggAgentTabs.prepDir
+                  cfg.sggAgentTabs.privateDir
+                  cfg.sggAgentTabs.stateDir
+                  cfg.sggAgentTabs.vaultDir
+                  cfg.sggAgentTabs.sggCheckoutDir
+                  cfg.sggAgentTabs.agentConfigPath
+                  cfg.sggAgentTabs.metricsDir
+                ];
+                message = "services.pi-durable.sggAgentTabs.rexSocketPath, prepDir, privateDir, stateDir, vaultDir, sggCheckoutDir, agentConfigPath and metricsDir must be normalized absolute paths without whitespace, newlines or shell metacharacters";
+              }
+            ];
+
+            # /run/current-system/sw/bin/sgg-agent-tabs: each default applies
+            # only when the caller has not set the variable, and flags win.
+            environment.systemPackages = [
+              (pkgs.writeShellScriptBin "sgg-agent-tabs" (
+                let
+                  defaults = {
+                    SGG_REX_SERVER = "unix://${cfg.sggAgentTabs.rexSocketPath}";
+                    SGG_AGENT_TABS_SESSION = cfg.sggAgentTabs.sessionLabel;
+                    SGG_PREP_DIR = cfg.sggAgentTabs.prepDir;
+                    SGG_PREP_PRIVATE_DIR = cfg.sggAgentTabs.privateDir;
+                    SGG_AGENT_TABS_STATE_DIR = cfg.sggAgentTabs.stateDir;
+                    SGG_VAULT_DIR = cfg.sggAgentTabs.vaultDir;
+                    SGG_CHECKOUT_DIR = cfg.sggAgentTabs.sggCheckoutDir;
+                    AGENT_CONFIG_PATH = cfg.sggAgentTabs.agentConfigPath;
+                  };
+                in
+                lib.concatStrings
+                  (lib.mapAttrsToList
+                    (name: value: ''
+                      default=${lib.escapeShellArg value}
+                      export ${name}="''${${name}:-$default}"
+                    '')
+                    defaults)
+                + ''
+                  unset default
+                  exec ${node} ${lib.escapeShellArg "${checkout}/dist/workspaces/sgg/src/agent-tabs/main.js"} "$@"
+                ''
+              ))
+            ];
+
+            launchd.user.agents.pi-durable-sgg-agent-tabs.serviceConfig = {
+              ProgramArguments = [
+                node
+                "${checkout}/dist/workspaces/sgg/src/agent-tabs/main.js"
+                "reconcile"
+                "--session"
+                cfg.sggAgentTabs.sessionLabel
+                "--rex-server"
+                "unix://${cfg.sggAgentTabs.rexSocketPath}"
+                "--prep-dir"
+                cfg.sggAgentTabs.prepDir
+                "--private-dir"
+                cfg.sggAgentTabs.privateDir
+                "--state-dir"
+                cfg.sggAgentTabs.stateDir
+                "--vault-dir"
+                cfg.sggAgentTabs.vaultDir
+                "--sgg-dir"
+                cfg.sggAgentTabs.sggCheckoutDir
+                "--agent-config"
+                cfg.sggAgentTabs.agentConfigPath
+                "--metrics-dir"
+                cfg.sggAgentTabs.metricsDir
+              ];
+              EnvironmentVariables = {
+                HOME = home;
+                PATH = "${home}/.local/bin:${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+              };
+              StartInterval = cfg.sggAgentTabs.intervalSeconds;
+              RunAtLoad = true;
+              ProcessType = "Background";
+              LowPriorityIO = true;
+              Nice = 10;
+              ExitTimeOut = 60;
+              StandardOutPath = "/tmp/pi-durable-sgg-agent-tabs.log";
+              StandardErrorPath = "/tmp/pi-durable-sgg-agent-tabs.error.log";
+            };
+          }
+
+          (lib.optionalAttrs (options.services ? monitoring) {
+            services.monitoring = {
+              nodeExporter.textfileDirectories = [ cfg.sggAgentTabs.metricsDir ];
+              extraAlertRules = sggAgentTabsRules;
             };
           })
         ]))

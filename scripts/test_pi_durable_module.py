@@ -225,7 +225,8 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
     "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
     "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
-    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-manta-synthesis", "pi-durable-sgg-prep",
+    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-agent-tabs",
+    "pi-durable-sgg-manta-synthesis", "pi-durable-sgg-prep",
     "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
 ])
 PF_DAEMON = "config.launchd.daemons.pi-durable-pf.serviceConfig"
@@ -792,7 +793,7 @@ class ReplayProxy(unittest.TestCase):
 SAMPLER_ONLY = (
     "{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
     f"replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; "
-    "sggMantaSynthesis.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
+    "sggMantaSynthesis.enable = lib.mkForce false; sggAgentTabs.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
 )
 
 
@@ -4676,6 +4677,212 @@ class SggMantaSynthesis(unittest.TestCase):
                                 cwd=REPO, text=True, capture_output=True)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("sggMantaSynthesis.hour", result.stderr)
+
+
+
+AGENT_TABS = "config.launchd.user.agents.pi-durable-sgg-agent-tabs.serviceConfig"
+AGENT_TABS_METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
+AGENT_TABS_WRAPPER = 'lib.findFirst (p: (p.name or "") == "sgg-agent-tabs") null config.environment.systemPackages'
+AGENT_TABS_ALERTS = """map (r: { inherit (r) alert expr labels annotations; for = r."for" or null; })
+  (builtins.filter (r: lib.hasPrefix "SggAgentTabs" r.alert) config.services.monitoring.extraAlertRules)"""
+
+
+@cache
+def agent_tabs_wrapper(settings="{ }"):
+    """The built `sgg-agent-tabs` wrapper script's text."""
+    out = nix("build", "--no-link", "--print-out-paths", "--impure", "--expr", studio_expr(settings, AGENT_TABS_WRAPPER))
+    return (Path(out.strip().splitlines()[-1]) / "bin" / "sgg-agent-tabs").read_text()
+
+
+class SggAgentTabs(unittest.TestCase):
+    """The SGG Rex Agent Tabs reconciler, its command and its alerts."""
+
+    DEFAULT_ARGS = [
+        f"{DEPLOYMENT}/dist/workspaces/sgg/src/agent-tabs/main.js", "reconcile",
+        "--session", "SGG Agent Tabs",
+        "--rex-server", f"unix://{HOME}/.local/state/pi-durable/sgg-rex/server.sock",
+        "--prep-dir", f"{HOME}/.local/state/pi-durable/sgg-host/prep",
+        "--private-dir", f"{HOME}/.local/state/pi-durable/sgg-prep-host",
+        "--state-dir", f"{HOME}/.local/state/pi-durable/sgg-prep-host/agent-tabs",
+        "--vault-dir", f"{HOME}/code/sgg/vault",
+        "--sgg-dir", f"{HOME}/code/sgg",
+        "--agent-config", f"{HOME}/code/dotfiles/dot-agents/agent-config.json",
+        "--metrics-dir", AGENT_TABS_METRICS,
+    ]
+    DEFAULT_ENV = {
+        "SGG_REX_SERVER": f"unix://{HOME}/.local/state/pi-durable/sgg-rex/server.sock",
+        "SGG_AGENT_TABS_SESSION": "SGG Agent Tabs",
+        "SGG_PREP_DIR": f"{HOME}/.local/state/pi-durable/sgg-host/prep",
+        "SGG_PREP_PRIVATE_DIR": f"{HOME}/.local/state/pi-durable/sgg-prep-host",
+        "SGG_AGENT_TABS_STATE_DIR": f"{HOME}/.local/state/pi-durable/sgg-prep-host/agent-tabs",
+        "SGG_VAULT_DIR": f"{HOME}/code/sgg/vault",
+        "SGG_CHECKOUT_DIR": f"{HOME}/code/sgg",
+        "AGENT_CONFIG_PATH": f"{HOME}/code/dotfiles/dot-agents/agent-config.json",
+    }
+
+    def test_studio_enables_it(self):
+        self.assertTrue(studio("{ }", "config.services.pi-durable.sggAgentTabs.enable"))
+        text = (REPO / "modules" / "hosts" / "studio.nix").read_text()
+        self.assertRegex(text, r"(?m)^\s*services\.pi-durable\.sggAgentTabs\.enable = true;")
+
+    def test_studio_runs_it_every_two_minutes_on_nix_node(self):
+        agent = studio("{ }", AGENT_TABS)
+        self.assertEqual("org.nixos.pi-durable-sgg-agent-tabs", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, r"^/nix/store/[a-z0-9]{32}-nodejs-slim-24[^/]*/bin/node$")
+        self.assertEqual(self.DEFAULT_ARGS, rest)
+        self.assertEqual({
+            "HOME": HOME,
+            "PATH": f"{HOME}/.local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+        }, agent["EnvironmentVariables"])
+        self.assertEqual(120, agent["StartInterval"])
+        self.assertIs(True, agent["RunAtLoad"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertIsNone(agent["StartCalendarInterval"])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertIs(True, agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual(60, agent["ExitTimeOut"])
+        self.assertEqual("/tmp/pi-durable-sgg-agent-tabs.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/pi-durable-sgg-agent-tabs.error.log", agent["StandardErrorPath"])
+
+    def test_plist_and_wrapper_carry_no_secret(self):
+        agent = json.dumps(studio("{ }", AGENT_TABS)).lower()
+        wrapper = agent_tabs_wrapper().lower()
+        for text in (agent, wrapper):
+            for word in ("token", "secret", "password", "api_key", "apikey", ".secrets", ".env"):
+                self.assertNotIn(word, text)
+
+    def test_options_reach_the_arguments(self):
+        agent = studio(
+            '{ sggAgentTabs = { intervalSeconds = lib.mkForce 300; sessionLabel = lib.mkForce "Agent Tabs Two"; '
+            f'stateDir = lib.mkForce "{HOME}/agent-tabs-state"; rexSocketPath = lib.mkForce "{HOME}/rex.sock"; }}; }}',
+            AGENT_TABS)
+        args = agent["ProgramArguments"]
+        self.assertEqual(300, agent["StartInterval"])
+        self.assertEqual("Agent Tabs Two", args[args.index("--session") + 1])
+        self.assertEqual(f"{HOME}/agent-tabs-state", args[args.index("--state-dir") + 1])
+        self.assertEqual(f"unix://{HOME}/rex.sock", args[args.index("--rex-server") + 1])
+
+    def test_wrapper_is_on_the_system_path(self):
+        got = studio("{ }", """{
+          names = map (p: p.name or "") config.environment.systemPackages;
+        }""")
+        self.assertEqual(1, got["names"].count("sgg-agent-tabs"))
+        text = agent_tabs_wrapper()
+        self.assertRegex(text, r"(?m)^exec /nix/store/[a-z0-9]{32}-nodejs-slim-24[^/ ]*/bin/node "
+                               + re.escape(f"{DEPLOYMENT}/dist/workspaces/sgg/src/agent-tabs/main.js") + r' "\$@"$')
+
+    def run_wrapper(self, env, *args):
+        """The wrapper with its `exec node main.js` swapped for a printer of its environment and arguments."""
+        text = agent_tabs_wrapper()
+        lines = text.rstrip("\n").splitlines()
+        self.assertTrue(lines[-1].startswith("exec "), lines[-1])
+        probe = "\n".join(lines[:-1] + ['for name in ' + " ".join(self.DEFAULT_ENV) + '; do printf "%s=%s\\n" "$name" "${!name}"; done',
+                                         'printf "ARG=%s\\n" "$@"'])
+        result = subprocess.run(["bash", "-c", probe, "sgg-agent-tabs", *args], text=True, capture_output=True,
+                                env={"PATH": os.environ["PATH"], **env})
+        self.assertEqual(0, result.returncode, result.stderr)
+        out = result.stdout.splitlines()
+        return dict(l.split("=", 1) for l in out if not l.startswith("ARG=")), [l[4:] for l in out if l.startswith("ARG=")]
+
+    def test_wrapper_sets_defaults_and_keeps_callers_values_and_arguments(self):
+        got, args = self.run_wrapper({}, "open-pr", "--repo", "HHS/simpler-grants-gov", "a b")
+        self.assertEqual(self.DEFAULT_ENV, got)
+        self.assertEqual(["open-pr", "--repo", "HHS/simpler-grants-gov", "a b"], args)
+        got, _ = self.run_wrapper({"SGG_AGENT_TABS_SESSION": "Other", "SGG_REX_SERVER": "unix:///tmp/x.sock"})
+        self.assertEqual("Other", got["SGG_AGENT_TABS_SESSION"])
+        self.assertEqual("unix:///tmp/x.sock", got["SGG_REX_SERVER"])
+        self.assertEqual(self.DEFAULT_ENV["SGG_VAULT_DIR"], got["SGG_VAULT_DIR"])
+
+    def test_alerts_and_metrics_dir_once(self):
+        got = studio("{ }", f"""{{
+          rules = {AGENT_TABS_ALERTS};
+          dirs = config.services.monitoring.nodeExporter.textfileDirectories;
+        }}""")
+        rules = {r["alert"]: r for r in got["rules"]}
+        self.assertEqual(["SggAgentTabsFailed", "SggAgentTabsOverdue"], [r["alert"] for r in got["rules"]])
+        self.assertEqual("sgg_agent_tabs_success == 0", rules["SggAgentTabsFailed"]["expr"])
+        self.assertEqual("time() - sgg_agent_tabs_last_success_timestamp_seconds > 900", rules["SggAgentTabsOverdue"]["expr"])
+        for r in got["rules"]:
+            self.assertEqual("10m", r["for"])
+            self.assertEqual({"severity": "warning"}, r["labels"])
+        self.assertIn("/tmp/pi-durable-sgg-agent-tabs.error.log", rules["SggAgentTabsFailed"]["annotations"]["description"])
+        self.assertIn("sgg-agent-tabs doctor", rules["SggAgentTabsFailed"]["annotations"]["description"])
+        self.assertIn("launchctl print gui/$(id -u)/org.nixos.pi-durable-sgg-agent-tabs",
+                      rules["SggAgentTabsOverdue"]["annotations"]["description"])
+        # Shared with the synthesis and the Private Cloud: passed once.
+        self.assertEqual(1, got["dirs"].count(AGENT_TABS_METRICS))
+        self.assertEqual(len(set(got["dirs"])), len(got["dirs"]))
+        moved = studio(f'{{ sggAgentTabs.metricsDir = lib.mkForce "{HOME}/agent-tabs-metrics"; }}',
+                       "config.services.monitoring.nodeExporter.textfileDirectories")
+        self.assertEqual(1, moved.count(f"{HOME}/agent-tabs-metrics"))
+
+    def test_rules_pass_promtool_and_fire_as_written(self):
+        promtool, rule_file, by_name = NetAnchorAlerts.rules()
+        self.assertIn("SggAgentTabsFailed", by_name)
+        self.assertIn("SggAgentTabsOverdue", by_name)
+        result = subprocess.run([promtool, "check", "rules", rule_file], text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        target = 'instance="localhost:9100",job="node_exporter"'
+        def series(name, values):
+            return {"series": f"{name}{{{target}}}", "values": values}
+        # Healthy for 10 minutes, then failing passes; the success stamp stops at 600 s.
+        failing = [series("sgg_agent_tabs_success", "1x10 0x40"),
+                   series("sgg_agent_tabs_last_success_timestamp_seconds", "0+60x10 600x40")]
+        healthy = [series("sgg_agent_tabs_success", "1x50"),
+                   series("sgg_agent_tabs_last_success_timestamp_seconds", "0+60x50")]
+        def alert(name, *expectations):
+            return [{"eval_time": t, "alertname": name, "exp_alerts": e} for t, e in expectations]
+        def firing(name, shown=""):
+            annotations = {k: v.replace("{{ $value | humanizeDuration }}", shown)
+                           for k, v in by_name[name]["annotations"].items()}
+            return [{"exp_labels": {"instance": "localhost:9100", "job": "node_exporter", "severity": "warning"},
+                     "exp_annotations": annotations}]
+        spec = {"rule_files": [rule_file], "evaluation_interval": "1m", "tests": [
+            {"interval": "1m", "input_series": failing, "alert_rule_test":
+                alert("SggAgentTabsFailed", ("15m", []), ("21m", firing("SggAgentTabsFailed")))
+                # 600 s stamp: over 900 s old from 25m, then 10m pending.
+                + alert("SggAgentTabsOverdue", ("30m", []), ("36m", firing("SggAgentTabsOverdue", "26m 0s")))},
+            {"interval": "1m", "input_series": healthy, "alert_rule_test":
+                alert("SggAgentTabsFailed", ("45m", [])) + alert("SggAgentTabsOverdue", ("45m", []))},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_file = Path(tmp) / "t.json"
+            spec_file.write_text(json.dumps(spec))
+            result = subprocess.run([promtool, "test", "rules", str(spec_file)], text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_independent_of_the_paused_host_service_and_off_when_disabled(self):
+        self.assertIn("pi-durable-sgg-agent-tabs", studio("{ enable = lib.mkForce false; }", SUMMARY)["agents"])
+        got = studio("{ sggAgentTabs.enable = lib.mkForce false; }", f"""{{
+          agent = config.launchd.user.agents ? pi-durable-sgg-agent-tabs;
+          wrapper = {AGENT_TABS_WRAPPER} != null;
+          alerts = {AGENT_TABS_ALERTS};
+        }}""")
+        self.assertEqual({"agent": False, "wrapper": False, "alerts": []}, got)
+
+    def test_refuses_short_interval_unsafe_paths_and_bad_session_labels(self):
+        accepted, interval, space, dotdot, meta, relative, socket_meta, empty, dash, newline = failures(
+            "{ }",
+            "{ sggAgentTabs.intervalSeconds = lib.mkForce 59; }",
+            '{ sggAgentTabs.stateDir = lib.mkForce "/Users/bryan/agent tabs"; }',
+            '{ sggAgentTabs.vaultDir = lib.mkForce "/Users/bryan/code/../sgg/vault"; }',
+            '{ sggAgentTabs.prepDir = lib.mkForce "/Users/bryan/prep;rm"; }',
+            '{ sggAgentTabs.agentConfigPath = lib.mkForce "agent-config.json"; }',
+            '{ sggAgentTabs.rexSocketPath = lib.mkForce "/Users/bryan/$(id).sock"; }',
+            '{ sggAgentTabs.sessionLabel = lib.mkForce ""; }',
+            '{ sggAgentTabs.sessionLabel = lib.mkForce "--help"; }',
+            '{ sggAgentTabs.sessionLabel = lib.mkForce "SGG\\nAgent Tabs"; }',
+        )
+        self.assertEqual([], accepted)
+        self.assertTrue(any("sggAgentTabs.intervalSeconds must be at least 60" in m for m in interval), interval)
+        for failed in (space, dotdot, meta, relative, socket_meta):
+            self.assertTrue(any("sggAgentTabs.rexSocketPath, prepDir, privateDir, stateDir" in m and "normalized absolute paths" in m
+                                for m in failed), failed)
+        for failed in (empty, dash, newline):
+            self.assertTrue(any("sggAgentTabs.sessionLabel must be non-empty" in m for m in failed), failed)
+        self.assertEqual([[]], failures("{ sggAgentTabs.intervalSeconds = lib.mkForce 60; }"))
 
 
 if __name__ == "__main__":

@@ -527,6 +527,12 @@
     # marked vault PDFs become a draft in ~/code/sgg/vault/drafts/.
     services.pi-durable.sggMantaSynthesis.enable = true;
 
+    # SGG Rex Agent Tabs reconciler: every 2 minutes it opens or resumes
+    # pre-briefed Meeting Prep, PR pre-review, returned Manta markup and
+    # Morning Brief agent tabs in the `SGG Agent Tabs` session on sgg-rex,
+    # and installs the `sgg-agent-tabs` command sgg-tui's `p` hotkey calls.
+    services.pi-durable.sggAgentTabs.enable = true;
+
     # Dedicated SGG Rex host (durable-pi-workspace#632): supervises
     # `sgg-rex-host.sh run` under launchd KeepAlive so the `SGG Pre-Review`
     # session (Reviews, Dependencies, Audit Fixes, Feed & Metrics tabs running
