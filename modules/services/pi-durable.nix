@@ -88,10 +88,12 @@
     , ...
     }:
     let
-      # OpenCode Go's allowance (durable-pi-workspace#399, P399.3), from the
-      # sampler's /metrics. At 100% of any window every paid Go model stops
-      # until it resets; the OpenCode console is authoritative.
-      goConsole = "These are estimates; the OpenCode console (https://opencode.ai/console) is authoritative. At 100% of any window every paid Go model stops until it resets; free models keep working.";
+      # OpenCode Go's allowance, from the sampler's /metrics. Since
+      # durable-pi-workspace#699 the sampler reads OpenCode's own usage
+      # endpoint through the model proxy rather than estimating from session
+      # records. At 100% of any window every paid Go model stops until it
+      # resets.
+      goConsole = "These are OpenCode's own figures, read from its usage endpoint; the OpenCode console (https://opencode.ai/console) shows the same. At 100% of any window every paid Go model stops until it resets; free models keep working.";
       goAlertRules = [
         {
           alert = "OpenCodeGoAllowanceHigh";
@@ -100,7 +102,7 @@
           labels = { severity = "warning"; };
           annotations = {
             summary = "OpenCode Go's {{ $labels.window }} window is at {{ $value | humanizePercentage }}";
-            description = "OpenCode Go's estimated use of its {{ $labels.window }} window has been at 80% or more for 5 minutes. See the Claude usage page's OpenCode Go section for who used it. ${goConsole}";
+            description = "OpenCode reports its Go {{ $labels.window }} window at 80% or more for 5 minutes. ${goConsole}";
           };
         }
         {
@@ -110,31 +112,19 @@
           labels = { severity = "critical"; };
           annotations = {
             summary = "OpenCode Go's {{ $labels.window }} window is at {{ $value | humanizePercentage }}";
-            description = "OpenCode Go's estimated use of its {{ $labels.window }} window has been at 95% or more for 5 minutes: paid Go models are about to stop. ${goConsole}";
+            description = "OpenCode reports its Go {{ $labels.window }} window at 95% or more for 5 minutes: paid Go models are about to stop. ${goConsole}";
           };
         }
         {
-          # Bad lines are left out on purpose: Pi skips them too, and a line
-          # torn by a crash stays in its file for good.
+          # readable is 0 on a network error, 401/403, a malformed body or a
+          # reading older than 5 minutes; the share series are absent then.
           alert = "OpenCodeGoUsageUnreadable";
-          # `or`, not a sum: each term alone raises it, whatever series the
-          # others have.
-          expr = "pi_durable_sampler_opencode_go_readable == 0 or pi_durable_sampler_opencode_go_missing_dirs > 0 or pi_durable_sampler_opencode_go_unreadable_files > 0";
+          expr = "pi_durable_sampler_opencode_go_readable == 0";
           "for" = "30m";
           labels = { severity = "warning"; };
           annotations = {
-            summary = "OpenCode Go's usage records can't all be read";
-            description = "For 30 minutes the sampler has had a configured session directory missing, a session file or Hermes database it can't read, or no source at all, so OpenCode Go's figures undercount. The Claude usage page's OpenCode Go section names what. ${goConsole}";
-          };
-        }
-        {
-          alert = "OpenCodeGoUnknownModel";
-          expr = "pi_durable_sampler_opencode_go_unknown_models > 0";
-          "for" = "1h";
-          labels = { severity = "warning"; };
-          annotations = {
-            summary = "OpenCode Go use on a model the sampler can't weigh";
-            description = "For an hour the sampler has counted {{ $value }} OpenCode Go model(s) at the dearest weight, because its weight table lacks them or Pi recorded no cost. The Claude usage page names them; add a line to GO_WEIGHTS in durable-pi-workspace's workspaces/sampler/src/opencode-go.ts after a probe. ${goConsole}";
+            summary = "OpenCode Go's usage can't be read";
+            description = "For 30 minutes the sampler couldn't read OpenCode Go's usage endpoint through the model proxy, so the allowance alerts are blind. The Studio Ops Usage tab shows the reason. ${goConsole}";
           };
         }
       ];
@@ -3159,9 +3149,8 @@
           # The sampler's /metrics answers on loopback without the page's
           # Tailscale login; a live sampler exports its readings counter.
           # Prometheus also scrapes it, for OpenCode Go's allowance alerts
-          # (durable-pi-workspace#399, P399.3): the sampler computes each Go
-          # window's share from Pi's session records. The OpenCode console is
-          # the authority; these are estimates.
+          # (durable-pi-workspace#399, #699): the sampler reads each Go
+          # window's share from OpenCode's own usage endpoint.
           (lib.optionalAttrs (options.services ? monitoring) {
             services.monitoring.blackbox.contentProbes."Claude usage" = {
               url = "http://127.0.0.1:${toString cfg.sampler.port}/metrics";

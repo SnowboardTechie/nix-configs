@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """The Claude usage sampler's Prometheus scrape and OpenCode Go's allowance alerts.
 
-durable-pi-workspace#399, P399.3. The sampler computes each OpenCode Go window's
-share from Pi's session records (workspaces/sampler/src/opencode-go.ts) and
-exports it on its loopback /metrics; Prometheus scrapes that and these rules
-alert at 80% and 95% of any window, and when the records can't all be read or a
-model can't be weighed.
+durable-pi-workspace#399, then #699: the sampler reads each OpenCode Go window's
+share from OpenCode's own usage endpoint (through the model proxy) and exports
+it on its loopback /metrics; Prometheus scrapes that and these rules alert at
+80% and 95% of any window, and when OpenCode's usage can't be read.
 
 The module is evaluated through a `path:` flake reference so uncommitted
 changes are evaluated as on disk. The generated rules are checked with the
@@ -22,42 +21,28 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 TARGET = {"instance": "127.0.0.1:8791", "job": "pi-durable-sampler"}
 
-# The Go part of the sampler's /metrics as it writes it (sampler web.ts and
-# opencode-go.ts, durable-pi-workspace e108f3b).
+# The Go part of the sampler's /metrics as it writes it (durable-pi-workspace
+# #699, 7396910e, read live on Studio 2026-12-17). When readable is 0 the share
+# and rate_limited series are absent.
 GO_METRICS = """\
-# HELP pi_durable_sampler_opencode_go_share The OpenCode Go window's estimated use as a fraction of its limit, computed from Pi's session records (and Hermes's while it runs).
+# HELP pi_durable_sampler_opencode_go_share The OpenCode Go window's use as a fraction of its limit, as OpenCode reports it.
 # TYPE pi_durable_sampler_opencode_go_share gauge
 pi_durable_sampler_opencode_go_share{window="5-hour"} 0
-pi_durable_sampler_opencode_go_share{window="weekly"} 0.34897
-pi_durable_sampler_opencode_go_share{window="monthly"} 0.174485
-# HELP pi_durable_sampler_opencode_go_used_usd The OpenCode Go window's estimated use in dollars of the allowance, from the same records.
-# TYPE pi_durable_sampler_opencode_go_used_usd gauge
-pi_durable_sampler_opencode_go_used_usd{window="5-hour"} 0
-pi_durable_sampler_opencode_go_used_usd{window="weekly"} 10.4691
-pi_durable_sampler_opencode_go_used_usd{window="monthly"} 10.4691
-# HELP pi_durable_sampler_opencode_go_readable 1 when at least one configured OpenCode Go source could be read, else 0.
+pi_durable_sampler_opencode_go_share{window="weekly"} 0.52
+pi_durable_sampler_opencode_go_share{window="monthly"} 0
+# HELP pi_durable_sampler_opencode_go_rate_limited 1 when OpenCode reports the window rate-limited.
+# TYPE pi_durable_sampler_opencode_go_rate_limited gauge
+pi_durable_sampler_opencode_go_rate_limited{window="5-hour"} 0
+pi_durable_sampler_opencode_go_rate_limited{window="weekly"} 0
+pi_durable_sampler_opencode_go_rate_limited{window="monthly"} 0
+# HELP pi_durable_sampler_opencode_go_readable 1 when OpenCode Go's usage could be read, else 0.
 # TYPE pi_durable_sampler_opencode_go_readable gauge
 pi_durable_sampler_opencode_go_readable 1
-# HELP pi_durable_sampler_opencode_go_unreadable_files Session files, directories under a configured one, or Hermes databases that couldn't be read.
-# TYPE pi_durable_sampler_opencode_go_unreadable_files gauge
-pi_durable_sampler_opencode_go_unreadable_files 0
-# HELP pi_durable_sampler_opencode_go_bad_lines Complete session-file lines that aren't JSON (Pi skips them too).
-# TYPE pi_durable_sampler_opencode_go_bad_lines gauge
-pi_durable_sampler_opencode_go_bad_lines 0
-# HELP pi_durable_sampler_opencode_go_missing_dirs Configured session directories missing or unreadable.
-# TYPE pi_durable_sampler_opencode_go_missing_dirs gauge
-pi_durable_sampler_opencode_go_missing_dirs 0
-# HELP pi_durable_sampler_opencode_go_unknown_models Distinct models counted at the dearest weight: not in the weight table, or a paid model Pi recorded no cost for.
-# TYPE pi_durable_sampler_opencode_go_unknown_models gauge
-pi_durable_sampler_opencode_go_unknown_models 0
-# HELP pi_durable_sampler_opencode_go_unattributed Summaries made by an extension, whose model is unknown: not counted.
-# TYPE pi_durable_sampler_opencode_go_unattributed gauge
-pi_durable_sampler_opencode_go_unattributed 0
 """
 
-# Each rule's severity, as the plan sets it (mechanism 6): only 95% is critical.
+# Each rule's severity: only 95% is critical.
 SEVERITY = {"OpenCodeGoAllowanceHigh": "warning", "OpenCodeGoAllowanceCritical": "critical",
-            "OpenCodeGoUsageUnreadable": "warning", "OpenCodeGoUnknownModel": "warning"}
+            "OpenCodeGoUsageUnreadable": "warning"}
 ALERTS = set(SEVERITY)
 
 
@@ -158,11 +143,7 @@ class Rules(unittest.TestCase):
                  "exp_annotations": annotations}]
 
     def healthy(self):
-        return [self.series("pi_durable_sampler_opencode_go_readable", "1x120"),
-                self.series("pi_durable_sampler_opencode_go_missing_dirs", "0x120"),
-                self.series("pi_durable_sampler_opencode_go_unreadable_files", "0x120"),
-                self.series("pi_durable_sampler_opencode_go_bad_lines", "0x120"),
-                self.series("pi_durable_sampler_opencode_go_unknown_models", "0x120")]
+        return [self.series("pi_durable_sampler_opencode_go_readable", "1x120")]
 
     def test_rules_are_generated_and_accepted(self):
         rule_file, by_name = rules()
@@ -205,34 +186,24 @@ class Rules(unittest.TestCase):
                            ("10m", self.firing("OpenCodeGoAllowanceHigh", value="90%", window="monthly")),
                            ("25m", []))
 
-    def test_unreadable_sources_warn_after_30_minutes_each_way(self):
-        for name, values in [("pi_durable_sampler_opencode_go_readable", "0x60"),
-                             ("pi_durable_sampler_opencode_go_missing_dirs", "1x60"),
-                             ("pi_durable_sampler_opencode_go_unreadable_files", "2x60")]:
-            with self.subTest(name):
-                inputs = [s for s in self.healthy() if name not in s["series"]] + [self.series(name, values)]
-                self.promtool_test(inputs, "OpenCodeGoUsageUnreadable",
-                                   ("29m", []),
-                                   ("31m", self.firing("OpenCodeGoUsageUnreadable")))
-
-    def test_unreadable_needs_only_its_own_series(self):
-        # The old reader (before durable-pi-workspace e108f3b) exports readable alone.
+    def test_unreadable_warns_after_30_minutes(self):
+        # Unreadable: readable 0 and no share or rate_limited series at all.
         inputs = [self.series("pi_durable_sampler_opencode_go_readable", "0x60")]
-        self.promtool_test(inputs, "OpenCodeGoUsageUnreadable", ("40m", self.firing("OpenCodeGoUsageUnreadable")))
-        inputs = [self.series("pi_durable_sampler_opencode_go_missing_dirs", "1x60")]
-        self.promtool_test(inputs, "OpenCodeGoUsageUnreadable", ("40m", self.firing("OpenCodeGoUsageUnreadable")))
+        self.promtool_test(inputs, "OpenCodeGoUsageUnreadable",
+                           ("29m", []),
+                           ("31m", self.firing("OpenCodeGoUsageUnreadable")))
+        for alert in ("OpenCodeGoAllowanceHigh", "OpenCodeGoAllowanceCritical"):
+            self.promtool_test(inputs, alert, ("40m", []))
 
-    def test_bad_lines_alone_raise_nothing(self):
-        inputs = [s for s in self.healthy() if "bad_lines" not in s["series"]] + [
-            self.series("pi_durable_sampler_opencode_go_bad_lines", "3x120")]
-        self.promtool_test(inputs, "OpenCodeGoUsageUnreadable", ("90m", []))
+    def test_a_brief_outage_raises_nothing(self):
+        inputs = [self.series("pi_durable_sampler_opencode_go_readable", "1x10 0x20 1x30")]
+        self.promtool_test(inputs, "OpenCodeGoUsageUnreadable", ("29m", []), ("45m", []))
 
-    def test_an_unknown_model_warns_after_an_hour(self):
-        inputs = [s for s in self.healthy() if "unknown_models" not in s["series"]] + [
-            self.series("pi_durable_sampler_opencode_go_unknown_models", "1x120")]
-        self.promtool_test(inputs, "OpenCodeGoUnknownModel",
-                           ("59m", []),
-                           ("61m", self.firing("OpenCodeGoUnknownModel", value="1")))
+    def test_rate_limited_alone_raises_nothing(self):
+        inputs = self.healthy() + [self.series("pi_durable_sampler_opencode_go_rate_limited", "1x60", window="5-hour"),
+                                   self.series("pi_durable_sampler_opencode_go_share", "0.5x60", window="5-hour")]
+        for alert in ALERTS:
+            self.promtool_test(inputs, alert, ("40m", []))
 
 
 if __name__ == "__main__":

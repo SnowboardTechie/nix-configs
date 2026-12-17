@@ -3620,7 +3620,7 @@ class SamplerHostAgent(unittest.TestCase):
     PROBES = "builtins.attrNames config.services.monitoring.blackbox.contentProbes"
     JOBS = "map (j: j.job_name) config.services.monitoring.extraScrapeConfigs"
     RULES = 'map (r: r.alert or "") config.services.monitoring.extraAlertRules'
-    GO_RULES = {"OpenCodeGoAllowanceHigh", "OpenCodeGoAllowanceCritical", "OpenCodeGoUsageUnreadable", "OpenCodeGoUnknownModel"}
+    GO_RULES = {"OpenCodeGoAllowanceHigh", "OpenCodeGoAllowanceCritical", "OpenCodeGoUsageUnreadable"}
 
     def test_studio_runs_without_the_host_agent_since_the_cut_over(self):
         self.assertIs(False, studio("{ }", "config.services.pi-durable.sampler.hostAgent"))
