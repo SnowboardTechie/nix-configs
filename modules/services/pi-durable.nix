@@ -746,12 +746,12 @@
           labels = { severity = "warning"; };
           annotations = {
             summary = "The SGG Agent Tabs reconciler is failing";
-            description = "For 10 minutes the SGG Agent Tabs reconciler's passes have failed, so Meeting Prep, teammate PR pre-review, returned Manta markup and Morning Brief tabs in the `${cfg.sggAgentTabs.sessionLabel}` Rex session on sgg-rex are not being opened or resumed. Look at /tmp/pi-durable-sgg-agent-tabs.error.log, then run `sgg-agent-tabs doctor` (sgg-rex reachable, agent-config.json parsed, manta-review reachable, SGG prep healthy).";
+            description = "For 10 minutes the SGG Agent Tabs reconciler's passes have failed, so Meeting Prep, teammate PR pre-review, returned Manta markup and Morning Brief tabs in the `${lib.replaceStrings [ "{{" ] [ ''{{ "{{" }}'' ] cfg.sggAgentTabs.sessionLabel}` Rex session on sgg-rex are not being opened or resumed. Look at /tmp/pi-durable-sgg-agent-tabs.error.log, then run `sgg-agent-tabs doctor` (sgg-rex reachable, agent-config.json parsed, manta-review reachable, SGG prep healthy).";
           };
         }
         {
           alert = "SggAgentTabsOverdue";
-          # Every ${toString cfg.sggAgentTabs.intervalSeconds} s by default: 15 minutes is several missed passes.
+          # 15 minutes is at least three missed passes (default interval 120 s).
           expr = "time() - sgg_agent_tabs_last_success_timestamp_seconds > 900";
           "for" = "10m";
           labels = { severity = "warning"; };
@@ -3276,14 +3276,16 @@
         # Independent of `enable` (the paused host SGG service): a host job on
         # Nix's Node every intervalSeconds, plus the `sgg-agent-tabs` command
         # sgg-tui, sgg-rex-host.sh and interactive shells call. PATH carries
-        # ~/.local/bin (pi, manta-review, rex), Homebrew (agy, gh, git) and the
-        # system profile. Nothing secret in the plist, the wrapper or the store.
+        # ~/.local/bin (manta-review, agy), Homebrew (pi and its node), the Rex
+        # Server app bundle's Contents/MacOS (rex) and the system profile (gh,
+        # git, sgg-agent-tabs). Nothing secret in the plist, the wrapper or the
+        # store.
         (lib.mkIf cfg.sggAgentTabs.enable (lib.mkMerge [
           {
             assertions = [
               {
-                assertion = cfg.sggAgentTabs.intervalSeconds >= 60;
-                message = "services.pi-durable.sggAgentTabs.intervalSeconds must be at least 60 seconds";
+                assertion = cfg.sggAgentTabs.intervalSeconds >= 60 && cfg.sggAgentTabs.intervalSeconds <= 300;
+                message = "services.pi-durable.sggAgentTabs.intervalSeconds must be between 60 and 300 seconds (so SggAgentTabsOverdue's 900 s threshold always spans at least three passes)";
               }
               {
                 assertion = builtins.match "[^[:cntrl:]]+" cfg.sggAgentTabs.sessionLabel != null
@@ -3361,7 +3363,14 @@
               ];
               EnvironmentVariables = {
                 HOME = home;
-                PATH = "${home}/.local/bin:${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+                PATH = lib.concatStringsSep ":" [
+                  "${home}/.local/bin"
+                  "${config.homebrew.prefix}/bin"
+                  "${home}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+                  "/run/current-system/sw/bin"
+                  "/usr/bin"
+                  "/bin"
+                ];
               };
               StartInterval = cfg.sggAgentTabs.intervalSeconds;
               RunAtLoad = true;

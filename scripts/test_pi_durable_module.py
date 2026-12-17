@@ -4679,9 +4679,10 @@ class SggMantaSynthesis(unittest.TestCase):
         self.assertIn("sggMantaSynthesis.hour", result.stderr)
 
 
-
 AGENT_TABS = "config.launchd.user.agents.pi-durable-sgg-agent-tabs.serviceConfig"
 AGENT_TABS_METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
+# `rex` is in the Rex Server app bundle, neither ~/.local/bin nor Homebrew.
+REX_SERVER_BIN = f"{HOME}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
 AGENT_TABS_WRAPPER = 'lib.findFirst (p: (p.name or "") == "sgg-agent-tabs") null config.environment.systemPackages'
 AGENT_TABS_ALERTS = """map (r: { inherit (r) alert expr labels annotations; for = r."for" or null; })
   (builtins.filter (r: lib.hasPrefix "SggAgentTabs" r.alert) config.services.monitoring.extraAlertRules)"""
@@ -4722,8 +4723,6 @@ class SggAgentTabs(unittest.TestCase):
 
     def test_studio_enables_it(self):
         self.assertTrue(studio("{ }", "config.services.pi-durable.sggAgentTabs.enable"))
-        text = (REPO / "modules" / "hosts" / "studio.nix").read_text()
-        self.assertRegex(text, r"(?m)^\s*services\.pi-durable\.sggAgentTabs\.enable = true;")
 
     def test_studio_runs_it_every_two_minutes_on_nix_node(self):
         agent = studio("{ }", AGENT_TABS)
@@ -4733,8 +4732,10 @@ class SggAgentTabs(unittest.TestCase):
         self.assertEqual(self.DEFAULT_ARGS, rest)
         self.assertEqual({
             "HOME": HOME,
-            "PATH": f"{HOME}/.local/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+            "PATH": ":".join([f"{HOME}/.local/bin", "/opt/homebrew/bin", REX_SERVER_BIN,
+                              "/run/current-system/sw/bin", "/usr/bin", "/bin"]),
         }, agent["EnvironmentVariables"])
+        self.assertIn(REX_SERVER_BIN, agent["EnvironmentVariables"]["PATH"].split(":"))
         self.assertEqual(120, agent["StartInterval"])
         self.assertIs(True, agent["RunAtLoad"])
         self.assertIsNone(agent["KeepAlive"])
@@ -4853,6 +4854,40 @@ class SggAgentTabs(unittest.TestCase):
             result = subprocess.run([promtool, "test", "rules", str(spec_file)], text=True, capture_output=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
+    def test_template_braces_in_session_label_stay_literal(self):
+        label = "SGG {{ bad }} Tabs"
+        out = nix("build", "--no-link", "--print-out-paths", "--impure", "--expr", studio_expr(
+            f'{{ sggAgentTabs.sessionLabel = lib.mkForce "SGG {{{{ bad }}}} Tabs"; }}', """
+          let
+            flagValue = flag: args: lib.removePrefix flag (lib.findFirst (lib.hasPrefix flag) null args);
+          in pkgs.writeText "agent-tabs-alert-paths.json" (builtins.toJSON {
+            prometheusConfig = flagValue "--config.file=" config.launchd.daemons.prometheus.serviceConfig.ProgramArguments;
+            promtool = "${pkgs.prometheus.cli}/bin/promtool";
+            label = config.services.pi-durable.sggAgentTabs.sessionLabel;
+          })
+        """))
+        paths = json.loads(Path(out.strip().splitlines()[-1]).read_text())
+        self.assertEqual(label, paths["label"])
+        promtool = paths["promtool"]
+        rule_file = json.loads(Path(paths["prometheusConfig"]).read_text())["rule_files"][0]
+        result = subprocess.run([promtool, "check", "rules", rule_file], text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        by_name = {r["alert"]: r for g in json.loads(Path(rule_file).read_text())["groups"] for r in g["rules"]}
+        rendered = {k: v.replace('{{ "{{" }}', "{{") for k, v in by_name["SggAgentTabsFailed"]["annotations"].items()}
+        self.assertIn(f"`{label}` Rex session", rendered["description"])
+        target = 'instance="localhost:9100",job="node_exporter"'
+        spec = {"rule_files": [rule_file], "evaluation_interval": "1m", "tests": [{
+            "interval": "1m",
+            "input_series": [{"series": f"sgg_agent_tabs_success{{{target}}}", "values": "0x20"}],
+            "alert_rule_test": [{"eval_time": "15m", "alertname": "SggAgentTabsFailed", "exp_alerts": [{
+                "exp_labels": {"instance": "localhost:9100", "job": "node_exporter", "severity": "warning"},
+                "exp_annotations": rendered}]}]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_file = Path(tmp) / "t.json"
+            spec_file.write_text(json.dumps(spec))
+            result = subprocess.run([promtool, "test", "rules", str(spec_file)], text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def test_independent_of_the_paused_host_service_and_off_when_disabled(self):
         self.assertIn("pi-durable-sgg-agent-tabs", studio("{ enable = lib.mkForce false; }", SUMMARY)["agents"])
         got = studio("{ sggAgentTabs.enable = lib.mkForce false; }", f"""{{
@@ -4862,7 +4897,7 @@ class SggAgentTabs(unittest.TestCase):
         }}""")
         self.assertEqual({"agent": False, "wrapper": False, "alerts": []}, got)
 
-    def test_refuses_short_interval_unsafe_paths_and_bad_session_labels(self):
+    def test_refuses_out_of_range_interval_unsafe_paths_and_bad_session_labels(self):
         accepted, interval, space, dotdot, meta, relative, socket_meta, empty, dash, newline = failures(
             "{ }",
             "{ sggAgentTabs.intervalSeconds = lib.mkForce 59; }",
@@ -4876,13 +4911,20 @@ class SggAgentTabs(unittest.TestCase):
             '{ sggAgentTabs.sessionLabel = lib.mkForce "SGG\\nAgent Tabs"; }',
         )
         self.assertEqual([], accepted)
-        self.assertTrue(any("sggAgentTabs.intervalSeconds must be at least 60" in m for m in interval), interval)
+        self.assertTrue(any("sggAgentTabs.intervalSeconds must be between 60 and 300" in m for m in interval), interval)
         for failed in (space, dotdot, meta, relative, socket_meta):
             self.assertTrue(any("sggAgentTabs.rexSocketPath, prepDir, privateDir, stateDir" in m and "normalized absolute paths" in m
                                 for m in failed), failed)
         for failed in (empty, dash, newline):
             self.assertTrue(any("sggAgentTabs.sessionLabel must be non-empty" in m for m in failed), failed)
-        self.assertEqual([[]], failures("{ sggAgentTabs.intervalSeconds = lib.mkForce 60; }"))
+        low_ok, high_ok, too_high = failures(
+            "{ sggAgentTabs.intervalSeconds = lib.mkForce 60; }",
+            "{ sggAgentTabs.intervalSeconds = lib.mkForce 300; }",
+            "{ sggAgentTabs.intervalSeconds = lib.mkForce 301; }",
+        )
+        self.assertEqual([], low_ok)
+        self.assertEqual([], high_ok)
+        self.assertTrue(any("sggAgentTabs.intervalSeconds must be between 60 and 300" in m for m in too_high), too_high)
 
 
 if __name__ == "__main__":
