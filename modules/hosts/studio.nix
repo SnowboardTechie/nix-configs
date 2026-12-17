@@ -190,6 +190,10 @@
       ageIdentity = "/Users/bryan/.secrets/pi-bots-backup/age-identity.txt";
       mountPoint = "/Users/bryan/NAS/Bryan";
       destDir = "/Users/bryan/NAS/Bryan/Backups/pi-bots";
+      # 01:30, before the nightly 02:00-05:30 media traffic that fills the NAS's
+      # 1 Gbps link and timed out the read-back from 2026-12-04 to 12-16.
+      hour = 1;
+      minute = 30;
     };
 
     # Retired 2026-12-16 for services.supernote-private-cloud; kept imported for rollback.
