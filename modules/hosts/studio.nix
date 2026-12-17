@@ -503,6 +503,9 @@
       port = 8794;
       tailscaleHttpsPort = 8794;
       vaultSync.enable = true;
+      # X bookmarks and Share Sheet clips into ~/second-brain/Readings/Queue/
+      # (durable-pi-workspace vault 2026-12-17-reading-queue-and-x-bookmarks-plan.md).
+      readingQueue.enable = true;
     };
 
     # Supernote Open Private Cloud: loopback 8795, tailnet HTTPS on the same port

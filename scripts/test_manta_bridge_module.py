@@ -22,6 +22,13 @@ METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
 CLOUD_TOKEN = f"{HOME}/.secrets/pi-durable/supernote-cloud.env"
 MERMAID_VERSION = "11.17.2"
 MERMAID_HASH = "sha256-WB7X10vZBI0OOpE2OSfXLvIpQtdyJUayf3zCnjU5Drg="
+CLIP_TOKEN = f"{HOME}/.secrets/pi-durable/manta-clip.env"
+X_OAUTH = f"{HOME}/.secrets/pi-durable/x-oauth.json"
+CLIP_INBOX = f"{HOME}/.local/state/pi-durable/manta-bridge/clip-inbox"
+CLI = f"{DEPLOYMENT}/dist/workspaces/manta/src/cli.js"
+NODE = r"^/nix/store/[a-z0-9]{32}-nodejs-slim-24[^/]*/bin/node$"
+DEFUDDLE = r"^/nix/store/[a-z0-9]{32}-defuddle-[^/]+/bin/defuddle$"
+QRENCODE = r"^/nix/store/[a-z0-9]{32}-qrencode-[^/]+/bin/qrencode$"
 
 
 def nix(*args):
@@ -42,6 +49,8 @@ def studio_expr(expr, extra="{ }"):
         agents = config.launchd.user.agents;
         agent = agents.manta-bridge.serviceConfig;
         sync = agents.manta-vault-sync.serviceConfig;
+        xsync = agents.manta-x-sync.serviceConfig;
+        clip = agents.manta-clip-worker.serviceConfig;
         rules = config.services.monitoring.extraAlertRules;
         activation = config.system.activationScripts.extraActivation.text;
         probes = config.services.monitoring.blackbox.contentProbes;
@@ -80,7 +89,13 @@ class Options(unittest.TestCase):
           in {{
             inherit (c) enable port tailscaleHttpsPort deploymentPath configPath tokenEnvFile;
             vaultSync = {{ inherit (c.vaultSync) enable intervalSeconds metricsDir privateCloudTokenEnvFile; }};
-            agents = builtins.filter (n: n == "manta-bridge" || n == "manta-vault-sync") (builtins.attrNames mbp.config.launchd.user.agents);
+            readingQueue = {{
+              inherit (c.readingQueue) enable xSyncIntervalSeconds clipTokenEnvFile xOauthStateFile clipInboxDir;
+              defuddle = c.readingQueue.defuddlePackage == mbp.pkgs.defuddle;
+              qrencode = c.readingQueue.qrencodePackage == mbp.pkgs.qrencode;
+            }};
+            agents = builtins.filter (n: builtins.elem n [ "manta-bridge" "manta-vault-sync" "manta-x-sync" "manta-clip-worker" ])
+              (builtins.attrNames mbp.config.launchd.user.agents);
           }}
         """.format(repo=REPO)
         got = json.loads(nix("eval", "--json", "--impure", "--expr", expr))
@@ -89,13 +104,18 @@ class Options(unittest.TestCase):
             "deploymentPath": DEPLOYMENT, "configPath": CONFIG, "tokenEnvFile": TOKEN,
             "vaultSync": {"enable": False, "intervalSeconds": 900, "metricsDir": METRICS,
                           "privateCloudTokenEnvFile": CLOUD_TOKEN},
+            "readingQueue": {"enable": False, "xSyncIntervalSeconds": 3600, "clipTokenEnvFile": CLIP_TOKEN,
+                             "xOauthStateFile": X_OAUTH, "clipInboxDir": CLIP_INBOX,
+                             "defuddle": True, "qrencode": True},
             "agents": [],
         }, got)
 
     def test_studio_enables_it_on_8794(self):
-        got = studio("{ inherit (config.services.manta-bridge) enable port tailscaleHttpsPort; failed = "
+        got = studio("{ inherit (config.services.manta-bridge) enable port tailscaleHttpsPort; "
+                     "readingQueue = config.services.manta-bridge.readingQueue.enable; failed = "
                      "map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions); }")
-        self.assertEqual({"enable": True, "port": 8794, "tailscaleHttpsPort": 8794, "failed": []}, got)
+        self.assertEqual({"enable": True, "port": 8794, "tailscaleHttpsPort": 8794, "readingQueue": True,
+                          "failed": []}, got)
 
 
 class Agent(unittest.TestCase):
@@ -145,11 +165,14 @@ class Agent(unittest.TestCase):
           probe = probes ? "Manta Bridge";
           serve = lib.hasInfix "manta-bridge" activation;
           sync = agents ? manta-vault-sync;
+          xsync = agents ? manta-x-sync;
+          clip = agents ? manta-clip-worker;
+          tools = builtins.filter (p: p == pkgs.defuddle || p == pkgs.qrencode) config.environment.systemPackages;
           mermaid = config.environment.etc ? "manta-bridge/mermaid.min.js";
-          alerts = builtins.filter (r: lib.hasPrefix "MantaVaultSync" r.alert) rules;
+          alerts = builtins.filter (r: lib.hasPrefix "MantaVaultSync" r.alert || lib.hasPrefix "MantaXSync" r.alert) rules;
         }""", "{ services.manta-bridge.enable = lib.mkForce false; }")
         self.assertEqual({"agent": False, "probe": False, "serve": False, "sync": False, "mermaid": False,
-                          "alerts": []}, got)
+                          "xsync": False, "clip": False, "tools": [], "alerts": []}, got)
 
 
 class Mermaid(unittest.TestCase):
@@ -206,7 +229,7 @@ class VaultSync(unittest.TestCase):
 
     def test_environment_carries_no_secret(self):
         env = studio("sync")["EnvironmentVariables"]
-        self.assertEqual({"HOME", "PATH", "MANTA_MERMAID_JS"}, set(env))
+        self.assertEqual({"HOME", "PATH", "MANTA_MERMAID_JS", "MANTA_DEFUDDLE_BIN", "MANTA_QRENCODE_BIN"}, set(env))
         self.assertEqual(
             f"{HOME}/.local/share/uv/tools/supernote/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
             env["PATH"])
@@ -291,6 +314,113 @@ class Serve(unittest.TestCase):
                 result = refused(extra)
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(message, result.stderr)
+
+
+class ReadingQueue(unittest.TestCase):
+    def test_x_sync_runs_hourly_on_nix_node(self):
+        agent = studio("xsync")
+        self.assertEqual("org.nixos.manta-x-sync", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, NODE)
+        self.assertEqual([CLI, "reading-queue", "x-sync", "--config", CONFIG, "--metrics-dir", METRICS], rest)
+        self.assertEqual(3600, agent["StartInterval"])
+        self.assertTrue(agent["RunAtLoad"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertIsNone(agent["WatchPaths"])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertTrue(agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual(DEPLOYMENT, agent["WorkingDirectory"])
+        self.assertEqual("/tmp/manta-x-sync.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/manta-x-sync.error.log", agent["StandardErrorPath"])
+
+    def test_clip_worker_watches_the_inbox(self):
+        agent = studio("clip")
+        self.assertEqual("org.nixos.manta-clip-worker", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, NODE)
+        self.assertEqual([CLI, "reading-queue", "drain-inbox", "--config", CONFIG], rest)
+        self.assertEqual([CLIP_INBOX], agent["WatchPaths"])
+        self.assertEqual(5, agent["ThrottleInterval"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertIsNone(agent["StartInterval"])
+        self.assertTrue(agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual("/tmp/manta-clip-worker.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/manta-clip-worker.error.log", agent["StandardErrorPath"])
+
+    def test_extractor_pins_reach_exactly_the_cli_agents(self):
+        got = studio("""{
+          sync = sync.EnvironmentVariables;
+          xsync = xsync.EnvironmentVariables;
+          clip = clip.EnvironmentVariables;
+          defuddle = "${pkgs.defuddle}/bin/defuddle";
+          qrencode = "${pkgs.qrencode}/bin/qrencode";
+        }""")
+        for name in ("sync", "xsync", "clip"):
+            with self.subTest(agent=name):
+                env = got[name]
+                self.assertEqual({"HOME", "PATH", "MANTA_MERMAID_JS", "MANTA_DEFUDDLE_BIN", "MANTA_QRENCODE_BIN"}, set(env))
+                self.assertRegex(env["MANTA_DEFUDDLE_BIN"], DEFUDDLE)
+                self.assertRegex(env["MANTA_QRENCODE_BIN"], QRENCODE)
+                self.assertEqual(got["defuddle"], env["MANTA_DEFUDDLE_BIN"])
+                self.assertEqual(got["qrencode"], env["MANTA_QRENCODE_BIN"])
+
+    def test_bridge_stays_egress_free(self):
+        # The bridge only queues clips: no extractor, no new argv.
+        agent = studio("agent")
+        self.assertEqual({"HOME", "MANTA_MERMAID_JS"}, set(agent["EnvironmentVariables"]))
+        self.assertEqual([f"{DEPLOYMENT}/dist/workspaces/manta/src/main.js", "--config", CONFIG],
+                         agent["ProgramArguments"][1:])
+        plist = studio("builtins.toJSON agent")
+        for needle in ("defuddle", "qrencode", "MANTA_CLIP_TOKEN", "SUPERNOTE_API_KEY"):
+            self.assertNotIn(needle, plist)
+
+    def test_no_secret_in_the_plists(self):
+        plist = studio("builtins.toJSON [ xsync clip ]")
+        for needle in ("MANTA_CLIP_TOKEN", "SUPERNOTE_API_KEY", "manta-clip.env", "x-oauth.json", "supernote-cloud.env"):
+            self.assertNotIn(needle, plist)
+
+    def test_tools_on_the_system_path(self):
+        got = studio("map (p: lib.elem p config.environment.systemPackages) [ pkgs.defuddle pkgs.qrencode ]")
+        self.assertEqual([True, True], got)
+
+    def test_alerts(self):
+        got = studio('map (r: { inherit (r) alert expr; for = r."for"; }) '
+                     '(builtins.filter (r: lib.hasPrefix "MantaXSync" r.alert) rules)')
+        self.assertEqual([
+            {"alert": "MantaXSyncAuthFailed", "expr": "manta_x_sync_auth_failed == 1", "for": "5m"},
+            {"alert": "MantaXSyncFailed",
+             "expr": "manta_x_sync_success == 0 unless on() manta_x_sync_auth_failed == 1", "for": "2h"},
+            {"alert": "MantaXSyncOverdue",
+             "expr": "time() - manta_x_sync_last_success_timestamp_seconds > 10800", "for": "15m"},
+        ], got)
+
+    def test_disabled_declares_nothing_and_leaves_vault_sync_alone(self):
+        got = studio("""{
+          xsync = agents ? manta-x-sync;
+          clip = agents ? manta-clip-worker;
+          tools = builtins.filter (p: p == pkgs.defuddle || p == pkgs.qrencode) config.environment.systemPackages;
+          alerts = builtins.filter (r: lib.hasPrefix "MantaXSync" r.alert) rules;
+          syncEnv = builtins.attrNames sync.EnvironmentVariables;
+          syncArgs = builtins.tail sync.ProgramArguments;
+        }""", "{ services.manta-bridge.readingQueue.enable = lib.mkForce false; }")
+        self.assertEqual({"xsync": False, "clip": False, "tools": [], "alerts": [],
+                          "syncEnv": ["HOME", "MANTA_MERMAID_JS", "PATH"],
+                          "syncArgs": [CLI, "sync-vaults", "--config", CONFIG, "--metrics-dir", METRICS]}, got)
+
+    def test_refusals(self):
+        for extra, message in (
+            ("{ services.manta-bridge.vaultSync.enable = lib.mkForce false; }", "requires services.manta-bridge.vaultSync"),
+            ("{ services.manta-bridge.readingQueue.xSyncIntervalSeconds = lib.mkForce 60; }", "at least 300 seconds"),
+            ('{ services.manta-bridge.readingQueue.clipInboxDir = lib.mkForce "/Users/bryan/a b"; }', "normalized absolute paths"),
+            ('{ services.manta-bridge.readingQueue.clipTokenEnvFile = lib.mkForce "clip.env"; }', "normalized absolute paths"),
+            ('{ services.manta-bridge.readingQueue.xOauthStateFile = lib.mkForce "/Users/bryan/../x.json"; }', "normalized absolute paths"),
+            ('{ services.manta-bridge.readingQueue.clipTokenEnvFile = lib.mkForce "/nix/store/x-clip.env"; }', "never store paths"),
+            ('{ services.manta-bridge.readingQueue.xOauthStateFile = lib.mkForce "/nix/store/x-oauth.json"; }', "never store paths"),
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(any(message in m for m in failures(extra)), failures(extra))
 
 
 class Studio(unittest.TestCase):

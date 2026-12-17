@@ -20,8 +20,12 @@
 # Loopback only: no firewall exception. With tailscaleHttpsPort, Tailscale
 # Serve publishes it tailnet-only over HTTPS (never Funnel), as Artifact Shelf.
 #
-# Also: the pinned offline Mermaid bundle (`mermaidJs`) and the vault sync
-# agent (`vaultSync`); their options describe them.
+# Also: the pinned offline Mermaid bundle (`mermaidJs`), the vault sync
+# agent (`vaultSync`) and the reading queue's X bookmark poller and clip
+# worker (`readingQueue`, durable-pi-workspace vault
+# 2026-12-17-reading-queue-and-x-bookmarks-plan.md); their options describe
+# them. The bridge itself stays egress-free: it only queues clips, so it gets
+# neither defuddle nor qrencode.
 { inputs, ... }:
 {
   flake.modules.darwin.manta-bridge =
@@ -50,6 +54,63 @@
         && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+-]+" seg != null) segments;
 
       sync = cfg.vaultSync;
+
+      rq = cfg.readingQueue;
+
+      # Pinned extractors for the reading queue (the plan's zero-npm-dependency
+      # rule): only the agents that fetch or render readings get them.
+      readingQueueEnv = lib.optionalAttrs rq.enable {
+        MANTA_DEFUDDLE_BIN = "${rq.defuddlePackage}/bin/defuddle";
+        MANTA_QRENCODE_BIN = "${rq.qrencodePackage}/bin/qrencode";
+      };
+
+      # Environment shared by the CLI agents (vault sync, X sync, clip
+      # worker). PATH: the `supernote` CLI (uv tool), Homebrew, then the
+      # system. Nothing secret: every key file is named by the config.
+      cliEnv = {
+        HOME = home;
+        PATH = "${home}/.local/share/uv/tools/supernote/bin:${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+      } // lib.optionalAttrs (cfg.mermaidJs != null) { MANTA_MERMAID_JS = "${cfg.mermaidJs}"; }
+      // readingQueueEnv;
+
+      cliArgs = args: [
+        "${pkgs.nodejs-slim_24}/bin/node"
+        "${cfg.deploymentPath}/dist/workspaces/manta/src/cli.js"
+      ] ++ args;
+
+      xSyncRunbook = "Look at /tmp/manta-x-sync.error.log, then run `manta-review reading-queue x-sync --dry-run --config ${cfg.configPath}` by hand.";
+      xSyncRules = [
+        {
+          alert = "MantaXSyncAuthFailed";
+          expr = "manta_x_sync_auth_failed == 1";
+          "for" = "5m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "Manta X bookmark sync lost its X API authorization";
+            description = "The X API refused the reading queue's bookmark poll (400, 401 or 402: revoked or expired refresh token, or no prepaid credits). Check the X developer console's credits, then run `manta-review reading-queue x-login --config ${cfg.configPath}` on Studio.";
+          };
+        }
+        {
+          alert = "MantaXSyncFailed";
+          expr = "manta_x_sync_success == 0 unless on() manta_x_sync_auth_failed == 1";
+          "for" = "2h";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "Manta X bookmark sync is failing";
+            description = "The last `manta-review reading-queue x-sync` runs failed for a reason other than authorization, so new X bookmarks are not reaching the reading queue. ${xSyncRunbook}";
+          };
+        }
+        {
+          alert = "MantaXSyncOverdue";
+          expr = "time() - manta_x_sync_last_success_timestamp_seconds > ${toString (3 * rq.xSyncIntervalSeconds)}";
+          "for" = "15m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "Manta X bookmark sync has not succeeded for three intervals";
+            description = "No `manta-review reading-queue x-sync` run has succeeded for over ${toString (3 * rq.xSyncIntervalSeconds)} s (it runs every ${toString rq.xSyncIntervalSeconds} s). ${xSyncRunbook}";
+          };
+        }
+      ];
 
       vaultSyncRunbook = "Look at /tmp/manta-vault-sync.error.log, then run `manta-review sync-vaults --config ${cfg.configPath}` by hand.";
       vaultSyncRules = [
@@ -166,6 +227,67 @@
             '';
           };
         };
+
+        readingQueue = {
+          enable = lib.mkEnableOption ''
+            the reading queue: the hourly X bookmark poller
+            (`org.nixos.manta-x-sync`), the clip inbox worker
+            (`org.nixos.manta-clip-worker`) and pinned defuddle and qrencode for
+            them and the vault sync. Requires vaultSync, which renders the
+            queue's notes to the Manta'';
+
+          xSyncIntervalSeconds = lib.mkOption {
+            type = lib.types.int;
+            default = 3600;
+            description = "launchd StartInterval between X bookmark polls, at least 300.";
+          };
+
+          clipTokenEnvFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.secrets/pi-durable/manta-clip.env";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.secrets/pi-durable/manta-clip.env"'';
+            description = ''
+              0600 file holding `MANTA_CLIP_TOKEN=<64-hex>`, named by
+              `clip_token_env_file` in configPath. The bridge reads it itself;
+              Nix only checks the path is a runtime file.
+            '';
+          };
+
+          xOauthStateFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.secrets/pi-durable/x-oauth.json";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.secrets/pi-durable/x-oauth.json"'';
+            description = ''
+              0600 X OAuth 2.0 token state written by `manta-review
+              reading-queue x-login`, named by `x_api.token_state_file` in
+              configPath. Nix only checks the path is a runtime file.
+            '';
+          };
+
+          clipInboxDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/manta-bridge/clip-inbox";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/manta-bridge/clip-inbox"'';
+            description = ''
+              `<state_dir>/clip-inbox` from configPath, where the bridge queues
+              clips. The clip worker's WatchPaths, so it must match the config.
+            '';
+          };
+
+          defuddlePackage = lib.mkOption {
+            type = lib.types.package;
+            default = pkgs.defuddle;
+            defaultText = lib.literalExpression "pkgs.defuddle";
+            description = "defuddle, passed as MANTA_DEFUDDLE_BIN (HTML to Markdown, fed over stdin).";
+          };
+
+          qrencodePackage = lib.mkOption {
+            type = lib.types.package;
+            default = pkgs.qrencode;
+            defaultText = lib.literalExpression "pkgs.qrencode";
+            description = "qrencode, passed as MANTA_QRENCODE_BIN (the page-1 reply-link QR code).";
+          };
+        };
       };
 
       config = lib.mkIf cfg.enable (lib.mkMerge [
@@ -194,6 +316,22 @@
             {
               assertion = !sync.enable || !(lib.hasPrefix "/nix/store/" sync.privateCloudTokenEnvFile);
               message = "services.manta-bridge.vaultSync.privateCloudTokenEnvFile must be a runtime file, never a store path";
+            }
+            {
+              assertion = !rq.enable || sync.enable;
+              message = "services.manta-bridge.readingQueue requires services.manta-bridge.vaultSync, which renders the queue to the Manta";
+            }
+            {
+              assertion = !rq.enable || rq.xSyncIntervalSeconds >= 300;
+              message = "services.manta-bridge.readingQueue.xSyncIntervalSeconds must be at least 300 seconds";
+            }
+            {
+              assertion = !rq.enable || lib.all isSafeAbsolutePath [ rq.clipTokenEnvFile rq.xOauthStateFile rq.clipInboxDir ];
+              message = "services.manta-bridge.readingQueue.clipTokenEnvFile, xOauthStateFile and clipInboxDir must be normalized absolute paths without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !rq.enable || lib.all (p: !(lib.hasPrefix "/nix/store/" p)) [ rq.clipTokenEnvFile rq.xOauthStateFile rq.clipInboxDir ];
+              message = "services.manta-bridge.readingQueue.clipTokenEnvFile, xOauthStateFile and clipInboxDir must be runtime paths, never store paths";
             }
           ];
 
@@ -245,24 +383,18 @@
         }
 
         # Vault sync: one run per interval, never kept alive. Nix's Node on the
-        # deployment's CLI. PATH: the `supernote` CLI (uv tool), Homebrew,
-        # then the system. Nothing secret: the API key file is read at run.
+        # deployment's CLI. Nothing secret: the API key file is read at run.
         (lib.mkIf sync.enable {
           launchd.user.agents.manta-vault-sync.serviceConfig = {
             Label = "org.nixos.manta-vault-sync";
-            ProgramArguments = [
-              "${pkgs.nodejs-slim_24}/bin/node"
-              "${cfg.deploymentPath}/dist/workspaces/manta/src/cli.js"
+            ProgramArguments = cliArgs [
               "sync-vaults"
               "--config"
               cfg.configPath
               "--metrics-dir"
               sync.metricsDir
             ];
-            EnvironmentVariables = {
-              HOME = home;
-              PATH = "${home}/.local/share/uv/tools/supernote/bin:${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
-            } // lib.optionalAttrs (cfg.mermaidJs != null) { MANTA_MERMAID_JS = "${cfg.mermaidJs}"; };
+            EnvironmentVariables = cliEnv;
             WorkingDirectory = cfg.deploymentPath;
             RunAtLoad = true;
             StartInterval = sync.intervalSeconds;
@@ -272,6 +404,64 @@
             ExitTimeOut = 120;
             StandardOutPath = "/tmp/manta-vault-sync.log";
             StandardErrorPath = "/tmp/manta-vault-sync.error.log";
+          };
+        })
+
+        # Reading queue: the hourly X bookmark poll and the clip inbox drain,
+        # both one-shot runs on the deployment's CLI. The X OAuth state and the
+        # Private Cloud key are read at run, never passed here.
+        (lib.mkIf rq.enable {
+          environment.systemPackages = [ rq.defuddlePackage rq.qrencodePackage ];
+
+          launchd.user.agents.manta-x-sync.serviceConfig = {
+            Label = "org.nixos.manta-x-sync";
+            ProgramArguments = cliArgs [
+              "reading-queue"
+              "x-sync"
+              "--config"
+              cfg.configPath
+              "--metrics-dir"
+              sync.metricsDir
+            ];
+            EnvironmentVariables = cliEnv;
+            WorkingDirectory = cfg.deploymentPath;
+            RunAtLoad = true;
+            StartInterval = rq.xSyncIntervalSeconds;
+            ProcessType = "Background";
+            LowPriorityIO = true;
+            Nice = 10;
+            ExitTimeOut = 120;
+            StandardOutPath = "/tmp/manta-x-sync.log";
+            StandardErrorPath = "/tmp/manta-x-sync.error.log";
+          };
+
+          # Started whenever the bridge drops a clip into the inbox; RunAtLoad
+          # drains anything queued while it was unloaded.
+          launchd.user.agents.manta-clip-worker.serviceConfig = {
+            Label = "org.nixos.manta-clip-worker";
+            ProgramArguments = cliArgs [
+              "reading-queue"
+              "drain-inbox"
+              "--config"
+              cfg.configPath
+            ];
+            EnvironmentVariables = cliEnv;
+            WorkingDirectory = cfg.deploymentPath;
+            RunAtLoad = true;
+            WatchPaths = [ rq.clipInboxDir ];
+            ThrottleInterval = 5;
+            ProcessType = "Background";
+            LowPriorityIO = true;
+            Nice = 10;
+            ExitTimeOut = 120;
+            StandardOutPath = "/tmp/manta-clip-worker.log";
+            StandardErrorPath = "/tmp/manta-clip-worker.error.log";
+          };
+        })
+
+        (lib.optionalAttrs (options.services ? monitoring) {
+          services.monitoring = lib.mkIf (rq.enable && sync.enable) {
+            extraAlertRules = xSyncRules;
           };
         })
 
