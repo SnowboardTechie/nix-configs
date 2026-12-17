@@ -592,8 +592,9 @@
 
     # Probes that must also see the right content. Each service's module adds
     # its own (Dashy, Artifact Shelf, the Pi Durable pages, Hermes, Ollama,
-    # Open WebUI and the monitoring stack); Jellyfin and Plex are
-    # Studio-only casks, so theirs are here.
+    # Open WebUI and the monitoring stack); Jellyfin and Plex are Studio-only
+    # casks and Tailscale comes from nix-darwin's built-in module, so theirs
+    # are here.
     services.monitoring.blackbox.contentProbes = {
       Jellyfin = {
         url = "http://127.0.0.1:8096/health";
@@ -604,6 +605,13 @@
       Plex = {
         url = "http://100.121.238.48:32400/web/index.html";
         bodyMatches = "[Pp]lex";
+      };
+      # Local Quad100 status API; proves tailscaled is answering on
+      # 100.100.100.100 and its backend state is Running (not stopped or
+      # logged out).
+      Tailscale = {
+        url = "http://100.100.100.100/api/data";
+        bodyMatches = "\"Status\":\\s*\"Running\"";
       };
     };
 

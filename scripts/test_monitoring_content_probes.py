@@ -55,6 +55,8 @@ STUDIO_PROBES = {
                      "# HELP manta_bridge_ready x\n# TYPE manta_bridge_ready gauge\nmanta_bridge_ready 1\n"
                      "manta_bridge_requests_total 3\n"),
     "Supernote Private Cloud": ("http://127.0.0.1:8795/api/health", "Open Private Cloud Server"),
+    "Tailscale": ("http://100.100.100.100/api/data",
+                  '{"ID":"nEC5iGwqY621CNTRL","Status":"Running","DeviceName":"bryans-mac-studio","KeyExpired":false}'),
 }
 
 # A 200 with the wrong content: what the Hermes watchdog's content checks caught.
@@ -86,6 +88,8 @@ WRONG_BODIES = {
     "Manta Bridge, other gauge": "manta_bridge_ready 10\n",
     "Supernote Private Cloud": "Service Unavailable",
     "Supernote Private Cloud, prefixed": "Not Open Private Cloud Server",
+    "Tailscale": '{"ID":"nEC5iGwqY621CNTRL","Status":"Stopped","DeviceName":"bryans-mac-studio"}',
+    "Tailscale, needs login": '{"ID":"nEC5iGwqY621CNTRL","Status":"NeedsLogin","DeviceName":"bryans-mac-studio"}',
 }
 
 
