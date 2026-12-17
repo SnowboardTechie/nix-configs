@@ -711,8 +711,6 @@
         }
       ];
 
-      # The VM supervisor (proxies runbook §11): its metrics, one file per
-      # workspace, and the alerts on them. It reconciles every 5 minutes and
       # The overnight SGG Manta synthesis: one run a night, so a failure
       # stays until the next night's run succeeds.
       sggMantaSynthesisRules = [
@@ -725,18 +723,21 @@
             description = "The last overnight run of the SGG Manta synthesis failed, so no draft of the day's handwritten notes reached the sgg vault. Look at /tmp/pi-durable-sgg-manta-synthesis.error.log, then run `node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/sgg/src/manta-synthesis/main.js run` with the agent's arguments by hand.";
           };
         }
+        {
+          alert = "SggMantaSynthesisOverdue";
+          # Nightly: 36 hours is one missed night plus slack.
+          expr = "time() - sgg_manta_synthesis_last_success_timestamp_seconds > ${toString (36 * 3600)}";
+          "for" = "15m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "No successful overnight SGG Manta synthesis in over 36 hours";
+            description = "The last successful SGG Manta synthesis is {{ $value | humanizeDuration }} old (scheduled nightly at ${toString cfg.sggMantaSynthesis.hour}:${lib.fixedWidthNumber 2 cfg.sggMantaSynthesis.minute}). Look at /tmp/pi-durable-sgg-manta-synthesis.error.log and `launchctl print gui/$(id -u)/org.nixos.pi-durable-sgg-manta-synthesis`.";
+          };
+        }
       ];
 
-      # Textfile directories node_exporter already reads through another
-      # enabled module: a second copy would make it read each file twice.
-      exportedMetricsDirs =
-        lib.optional
-          (options.services ? supernote-private-cloud && config.services.supernote-private-cloud.enable)
-          config.services.supernote-private-cloud.metricsDir
-        ++ lib.optional
-          (options.services ? manta-bridge && config.services.manta-bridge.enable && config.services.manta-bridge.vaultSync.enable)
-          config.services.manta-bridge.vaultSync.metricsDir;
-
+      # The VM supervisor (proxies runbook §11): its metrics, one file per
+      # workspace, and the alerts on them. It reconciles every 5 minutes and
       # checks each VM's health every 30 s, restarting it after 3 failures.
       supervisorRunbook = "`node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/proxies/src/vm-supervisor-main.js status` shows each workspace's definition, its VMs and the newest event of each kind; events are in ~/.local/state/pi-durable/supervisor/events.jsonl, logs in /tmp/pi-durable-supervisor.log and .error.log. Runbook: durable-pi-workspace workspaces/proxies/OPERATIONS.md §11.";
       supervisorRules = [
@@ -3174,8 +3175,7 @@
 
           (lib.optionalAttrs (options.services ? monitoring) {
             services.monitoring = {
-              nodeExporter.textfileDirectories =
-                lib.optional (!(lib.elem cfg.sggMantaSynthesis.metricsDir exportedMetricsDirs)) cfg.sggMantaSynthesis.metricsDir;
+              nodeExporter.textfileDirectories = [ cfg.sggMantaSynthesis.metricsDir ];
               extraAlertRules = sggMantaSynthesisRules;
             };
           })

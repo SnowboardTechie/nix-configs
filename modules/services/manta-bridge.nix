@@ -13,23 +13,15 @@
 # config (`configPath`, 0644) and its 0600 token file (`tokenEnvFile`,
 # `MANTA_BRIDGE_TOKEN=<64-hex>`, named by the config's `token_env_file`)
 # itself at start, so the token never enters the store or a plist; the plist
-# carries only `--config <configPath>` and HOME. Until both exist the
-# service exits 1 and KeepAlive retries at launchd's throttle.
+# carries `--config <configPath>`, HOME and, with mermaidJs, MANTA_MERMAID_JS.
+# Until both exist the service exits 1 and KeepAlive retries at launchd's
+# throttle.
 #
 # Loopback only: no firewall exception. With tailscaleHttpsPort, Tailscale
 # Serve publishes it tailnet-only over HTTPS (never Funnel), as Artifact Shelf.
 #
-# Mermaid: a pinned browser `mermaid.min.js` (11.17.2, the npm tarball's
-# dist file, fetched from jsDelivr by SRI hash) lets the renderer draw
-# Mermaid blocks offline. `mermaidJs` reaches the bridge and vault sync as
-# MANTA_MERMAID_JS and is linked at /etc/manta-bridge/mermaid.min.js, the
-# stable path manta-bridge.json's `mermaid_js_path` names for CLI runs.
-#
-# Vault sync (`vaultSync`): `manta-review sync-vaults` every intervalSeconds
-# renders the curated vaults to PDF and uploads them to the Private Cloud.
-# It reads its Private Cloud API key from the config's
-# `private_cloud_token_env_file` (privateCloudTokenEnvFile) itself, and
-# writes `manta_vault_sync_*` textfile metrics to metricsDir.
+# Also: the pinned offline Mermaid bundle (`mermaidJs`) and the vault sync
+# agent (`vaultSync`); their options describe them.
 { inputs, ... }:
 {
   flake.modules.darwin.manta-bridge =
@@ -58,12 +50,6 @@
         && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+-]+" seg != null) segments;
 
       sync = cfg.vaultSync;
-
-      # Directories another enabled module already gives node_exporter: the
-      # textfile collector would read one twice and refuse duplicate series.
-      exportedMetricsDirs = lib.optional
-        (options.services ? supernote-private-cloud && config.services.supernote-private-cloud.enable)
-        config.services.supernote-private-cloud.metricsDir;
 
       vaultSyncRunbook = "Look at /tmp/manta-vault-sync.error.log, then run `manta-review sync-vaults --config ${cfg.configPath}` by hand.";
       vaultSyncRules = [
@@ -283,7 +269,6 @@
             ProcessType = "Background";
             LowPriorityIO = true;
             Nice = 10;
-            ThrottleInterval = 10;
             ExitTimeOut = 120;
             StandardOutPath = "/tmp/manta-vault-sync.log";
             StandardErrorPath = "/tmp/manta-vault-sync.error.log";
@@ -292,8 +277,7 @@
 
         (lib.optionalAttrs (options.services ? monitoring) {
           services.monitoring = lib.mkIf sync.enable {
-            nodeExporter.textfileDirectories =
-              lib.optional (!(lib.elem sync.metricsDir exportedMetricsDirs)) sync.metricsDir;
+            nodeExporter.textfileDirectories = [ sync.metricsDir ];
             extraAlertRules = vaultSyncRules;
           };
         })

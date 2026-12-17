@@ -199,7 +199,7 @@ class VaultSync(unittest.TestCase):
         self.assertEqual("Background", agent["ProcessType"])
         self.assertTrue(agent["LowPriorityIO"])
         self.assertEqual(10, agent["Nice"])
-        self.assertEqual(10, agent["ThrottleInterval"])
+        self.assertIsNone(agent["ThrottleInterval"], "a StartInterval job needs no throttle")
         self.assertEqual(120, agent["ExitTimeOut"])
         self.assertEqual("/tmp/manta-vault-sync.log", agent["StandardOutPath"])
         self.assertEqual("/tmp/manta-vault-sync.error.log", agent["StandardErrorPath"])
@@ -220,6 +220,13 @@ class VaultSync(unittest.TestCase):
         moved = studio("config.services.monitoring.nodeExporter.textfileDirectories",
                        f'{{ services.manta-bridge.vaultSync.metricsDir = lib.mkForce "{HOME}/vault-sync-metrics"; }}')
         self.assertIn(f"{HOME}/vault-sync-metrics", moved)
+        # Any directory another exporter already gives node_exporter is passed once.
+        shared = studio("config.services.monitoring.nodeExporter.textfileDirectories",
+                        '{ services.manta-bridge.vaultSync.metricsDir = lib.mkForce "/var/db/fseventsd-watchdog/metrics"; }')
+        self.assertEqual(1, shared.count("/var/db/fseventsd-watchdog/metrics"))
+        self.assertEqual(len(set(shared)), len(shared))
+        args = studio("config.launchd.user.agents.node-exporter.serviceConfig.ProgramArguments")
+        self.assertEqual(1, args.count(f"--collector.textfile.directory={METRICS}"))
 
     def test_alerts(self):
         got = studio('map (r: { inherit (r) alert expr; for = r."for"; }) '

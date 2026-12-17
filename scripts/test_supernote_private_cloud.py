@@ -290,7 +290,7 @@ class ModuleTests(unittest.TestCase):
           serve = lib.hasInfix "supernote-private-cloud" activation;
           textfiles = config.services.monitoring.nodeExporter.textfileDirectories;
         }""",
-            "{ services.supernote-private-cloud.enable = lib.mkForce false; }",
+            '{ services.supernote-private-cloud.enable = lib.mkForce false; services.supernote-private-cloud.metricsDir = lib.mkForce "/Users/bryan/spc-only-metrics"; }',
         )
         self.assertFalse(got["server"])
         self.assertFalse(got["mirror"])
@@ -298,7 +298,8 @@ class ModuleTests(unittest.TestCase):
         self.assertFalse(got["hasEtcRun"])
         self.assertFalse(got["probe"])
         self.assertFalse(got["serve"])
-        self.assertFalse(any("supernote-private-cloud" in p for p in got["textfiles"]))
+        # Siblings (vault sync, the SGG Manta synthesis) share the default directory, so move it.
+        self.assertNotIn("/Users/bryan/spc-only-metrics", got["textfiles"])
 
         for extra, message in (
             ("{ services.tailscale.enable = lib.mkForce false; }", "requires services.tailscale"),

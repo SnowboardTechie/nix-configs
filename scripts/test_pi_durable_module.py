@@ -4635,20 +4635,29 @@ class SggMantaSynthesis(unittest.TestCase):
 
     def test_alert_and_metrics_dir_once(self):
         got = studio("{ }", """{
-          rules = map (r: { inherit (r) alert expr; }) (builtins.filter (r: r.alert == "SggMantaSynthesisFailed")
-            config.services.monitoring.extraAlertRules);
+          rules = map (r: { inherit (r) alert expr; for = r."for" or null; })
+            (builtins.filter (r: lib.hasPrefix "SggMantaSynthesis" r.alert) config.services.monitoring.extraAlertRules);
           dirs = config.services.monitoring.nodeExporter.textfileDirectories;
         }""")
-        self.assertEqual([{"alert": "SggMantaSynthesisFailed", "expr": "sgg_manta_synthesis_success == 0"}], got["rules"])
+        self.assertEqual([
+            {"alert": "SggMantaSynthesisFailed", "expr": "sgg_manta_synthesis_success == 0", "for": None},
+            {"alert": "SggMantaSynthesisOverdue",
+             "expr": "time() - sgg_manta_synthesis_last_success_timestamp_seconds > 129600", "for": "15m"},
+        ], got["rules"])
         self.assertEqual(1, got["dirs"].count(SYNTHESIS_METRICS))
         moved = studio(f'{{ sggMantaSynthesis.metricsDir = lib.mkForce "{HOME}/synthesis-metrics"; }}',
                        "config.services.monitoring.nodeExporter.textfileDirectories")
         self.assertEqual(1, moved.count(f"{HOME}/synthesis-metrics"))
+        # Sharing another exporter's directory (the net anchors') still passes it once.
+        shared = studio(f'{{ sggMantaSynthesis.metricsDir = lib.mkForce "{NET_ANCHOR_METRICS}"; }}',
+                        "config.services.monitoring.nodeExporter.textfileDirectories")
+        self.assertEqual(1, shared.count(NET_ANCHOR_METRICS))
+        self.assertEqual(len(set(shared)), len(shared))
 
     def test_disabled_declares_no_agent_or_alert(self):
         got = studio("{ sggMantaSynthesis.enable = lib.mkForce false; }", """{
           agent = config.launchd.user.agents ? pi-durable-sgg-manta-synthesis;
-          alerts = builtins.filter (r: r.alert == "SggMantaSynthesisFailed") config.services.monitoring.extraAlertRules;
+          alerts = builtins.filter (r: lib.hasPrefix "SggMantaSynthesis" r.alert) config.services.monitoring.extraAlertRules;
         }""")
         self.assertEqual({"agent": False, "alerts": []}, got)
 

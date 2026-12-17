@@ -594,10 +594,14 @@
           type = lib.types.listOf (lib.types.strMatching "/[^[:space:]]+");
           default = [ ];
           example = [ "/var/db/fseventsd-watchdog/metrics" ];
+          # A directory given twice is read twice and node_exporter refuses the
+          # duplicate series, so modules sharing one directory each add it.
+          apply = lib.unique;
           description = ''
             Directories node_exporter's textfile collector reads `*.prom` files
             from. Feature modules that export their own metrics add theirs
-            (fseventsd-watchdog does).
+            (fseventsd-watchdog does); a directory several modules share is
+            passed once.
           '';
         };
       };
