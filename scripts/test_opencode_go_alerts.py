@@ -137,8 +137,7 @@ class Rules(unittest.TestCase):
     def firing(self, name, value="", **labels):
         rule = rules()[1][name]
         annotations = {k: v.replace("{{ $labels.window }}", labels.get("window", ""))
-                       .replace("{{ $value | humanizePercentage }}", value)
-                       .replace("{{ $value }}", value) for k, v in rule["annotations"].items()}
+                       .replace("{{ $value | humanizePercentage }}", value) for k, v in rule["annotations"].items()}
         return [{"exp_labels": {**TARGET, **labels, "severity": SEVERITY[name]},
                  "exp_annotations": annotations}]
 

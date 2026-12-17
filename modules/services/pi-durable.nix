@@ -93,7 +93,8 @@
       # endpoint through the model proxy rather than estimating from session
       # records. At 100% of any window every paid Go model stops until it
       # resets.
-      goConsole = "These are OpenCode's own figures, read from its usage endpoint; the OpenCode console (https://opencode.ai/console) shows the same. At 100% of any window every paid Go model stops until it resets; free models keep working.";
+      goLimit = "At 100% of any window every paid Go model stops until it resets; free models keep working.";
+      goConsole = "These are OpenCode's own figures, read from its usage endpoint; the OpenCode console (https://opencode.ai/console) shows the same. ${goLimit}";
       goAlertRules = [
         {
           alert = "OpenCodeGoAllowanceHigh";
@@ -124,7 +125,7 @@
           labels = { severity = "warning"; };
           annotations = {
             summary = "OpenCode Go's usage can't be read";
-            description = "For 30 minutes the sampler couldn't read OpenCode Go's usage endpoint through the model proxy, so the allowance alerts are blind. The Studio Ops Usage tab shows the reason. ${goConsole}";
+            description = "For 30 minutes the sampler couldn't read OpenCode Go's usage endpoint through the model proxy, so the allowance alerts are blind. The Studio Ops Usage tab shows the reason; the OpenCode console (https://opencode.ai/console) still has the figures. ${goLimit}";
           };
         }
       ];
