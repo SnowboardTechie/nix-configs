@@ -71,6 +71,12 @@
       password = $__file{${homeDir}/.secrets/grafana-smtp-password}
     '';
 
+    # Loki stops taking writes (every log source, Unraid's syslog included)
+    # once the disk holding its WAL is this full. Pinned here rather than left
+    # to Loki's default so HighDiskUsageCritical fires at the same point.
+    lokiDiskFullPercent = 90;
+    dataVolumeUsage = "(1 - node_filesystem_avail_bytes{fstype=\"apfs\",mountpoint=\"/System/Volumes/Data\"} / node_filesystem_size_bytes{fstype=\"apfs\",mountpoint=\"/System/Volumes/Data\"}) * 100";
+
     # Prometheus alerting rules
     alertRulesFile = pkgs.writeText "alert-rules.yml" (builtins.toJSON {
       groups = [{
@@ -125,12 +131,26 @@
             # double-fires with confusing numbers. fstypes here are apfs/autofs/
             # nullfs — the Linux tmpfs/devtmpfs/overlay exclusion matched nothing.
             alert = "HighDiskUsage";
-            expr = "(1 - node_filesystem_avail_bytes{fstype=\"apfs\",mountpoint=\"/System/Volumes/Data\"} / node_filesystem_size_bytes{fstype=\"apfs\",mountpoint=\"/System/Volumes/Data\"}) * 100 > 85";
+            expr = "${dataVolumeUsage} > 85";
             "for" = "15m";
             labels = { severity = "warning"; };
             annotations = {
               summary = "Disk usage above 85% on {{ $labels.instance }}";
-              description = "Data volume is {{ $value | printf \"%.1f\" }}% full.";
+              description = "Data volume is {{ $value | printf \"%.1f\" }}% full. Loki stops taking logs at ${toString lokiDiskFullPercent}%.";
+            };
+          }
+          {
+            # Past this, Loki refuses every write ("Ingester is shutting
+            # down"), so logs from Studio's services and Unraid are dropped
+            # until space is freed. Alertmanager holds HighDiskUsage back
+            # while this fires.
+            alert = "HighDiskUsageCritical";
+            expr = "${dataVolumeUsage} >= ${toString lokiDiskFullPercent}";
+            "for" = "5m";
+            labels = { severity = "critical"; };
+            annotations = {
+              summary = "Disk usage at ${toString lokiDiskFullPercent}% or more on {{ $labels.instance }}: logs are being dropped";
+              description = "Data volume is {{ $value | printf \"%.1f\" }}% full. Loki stops accepting writes at ${toString lokiDiskFullPercent}%, so logs from Studio's services and Unraid's syslog are being dropped until usage falls back below it.";
             };
           }
           {
@@ -325,6 +345,12 @@
         group_interval = "5m";
         repeat_interval = "4h";
       };
+      # One disk notice at a time: the critical one replaces the warning.
+      inhibit_rules = [{
+        source_matchers = [ "alertname=\"HighDiskUsageCritical\"" ];
+        target_matchers = [ "alertname=\"HighDiskUsage\"" ];
+        equal = [ "instance" ];
+      }];
       # Alertmanager notifies and retries each integration of a receiver
       # independently, so a webhook outage never delays or blocks email.
       receivers = [({
@@ -383,6 +409,7 @@
           };
         }];
       };
+      ingester.wal.disk_full_threshold = lokiDiskFullPercent / 100.0;
       limits_config = {
         retention_period = "720h";
       };
