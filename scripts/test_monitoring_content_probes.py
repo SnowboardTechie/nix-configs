@@ -47,7 +47,6 @@ STUDIO_PROBES = {
     "Alertmanager": ("http://127.0.0.1:9093/-/ready", "OK"),
     "Loki": ("http://127.0.0.1:3100/ready", "ready\n"),
     "Ollama": ("http://127.0.0.1:11434/api/tags", '{"models":[{"name":"qwen3.8:27b-mlx"}]}'),
-    "Syncthing": ("http://127.0.0.1:8384/rest/noauth/health", '{\n  "status": "OK"\n}'),
     "Plex": ("http://100.121.238.48:32400/web/index.html", "<!DOCTYPE html><title>Plex</title>"),
     "Planning": ("http://127.0.0.1:8792/metrics",
                  "# HELP pi_planning_up x\n# TYPE pi_planning_up gauge\npi_planning_up 1\n"
@@ -79,7 +78,6 @@ WRONG_BODIES = {
     "Alertmanager": "not ready",
     "Loki": "Ingester not ready: waiting for 15s after being ready",
     "Ollama": '{"error":"x"}',
-    "Syncthing": '{"status": "starting"}',
     "Plex": "<html><title>502 Bad Gateway</title></html>",
     "Planning": "# HELP pi_planning_up x\npi_planning_up 0\n",
     "Planning, other gauge": "pi_planning_up 10\n",
@@ -182,7 +180,6 @@ class Wiring(unittest.TestCase):
             ("{ services.pi-bots-voice.enable = lib.mkForce false; }", "Pi Bots Voice"),
             ("{ services.ollama.enable = lib.mkForce false; }", "Ollama"),
             ("{ services.open-webui.enable = lib.mkForce false; }", "Open WebUI"),
-            ("{ services.syncthing.enable = lib.mkForce false; }", "Syncthing"),
             ("{ services.hermes.headlessInstances.traci.gateway.enable = lib.mkForce false; }", "Hermes traci"),
             ("{ services.monitoring.alertEmail = lib.mkForce null; services.monitoring.alertWebhook = lib.mkForce null; }",
              "Alertmanager"),
@@ -213,7 +210,7 @@ class Wiring(unittest.TestCase):
           let
             flake = builtins.getFlake "path:{REPO}";
             mbp = flake.darwinConfigurations.mbp.extendModules {{ modules = with flake.modules.darwin; [
-              # mbp already imports hermes and syncthing.
+              # mbp already imports hermes.
               dashy artifact-shelf pi-durable ollama open-webui supernote-private-cloud
               ({{ lib, ... }}: {{
                 services.dashy.enable = true;
@@ -221,7 +218,6 @@ class Wiring(unittest.TestCase):
                 services.pi-durable.sampler.enable = true;
                 services.ollama.enable = true;
                 services.open-webui.enable = true;
-                services.syncthing.enable = true;
                 services.supernote-private-cloud.enable = true;
                 services.hermes.enable = true;
                 services.hermes.clientOnly = lib.mkForce false;
@@ -233,7 +229,7 @@ class Wiring(unittest.TestCase):
             hasMonitoring = mbp.options.services ? monitoring;
             failed = map (a: a.message) (builtins.filter (a: !a.assertion) mbp.config.assertions);
             agents = builtins.filter (n: builtins.elem n [ "dashy" "dashy-status" "artifact-shelf" "pi-durable-sampler"
-                                                           "ollama" "open-webui" "syncthing" "hermes-dashboard"
+                                                           "ollama" "open-webui" "hermes-dashboard"
                                                            "supernote-private-cloud" ])
               (builtins.attrNames agents);
           }}
@@ -242,7 +238,7 @@ class Wiring(unittest.TestCase):
         # No monitoring, so no probes and no status adapter.
         self.assertEqual({"hasMonitoring": False, "failed": [],
                           "agents": ["artifact-shelf", "dashy", "hermes-dashboard", "ollama", "open-webui",
-                                     "pi-durable-sampler", "supernote-private-cloud", "syncthing"]}, result)
+                                     "pi-durable-sampler", "supernote-private-cloud"]}, result)
 
     def test_service_down_covers_content_probes(self):
         rules = json.loads(Path(json.loads(Path(realised()["prometheusConfig"]).read_text())["rule_files"][0])

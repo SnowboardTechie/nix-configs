@@ -35,7 +35,7 @@ nix-configs/
 │   ├── base/              # Core: fonts, homebrew, nix-settings, zsh
 │   ├── dev/               # Dev tools: cli-tools, editors, git
 │   ├── desktop/           # NixOS-only modules: gnome, gaming, audio
-│   ├── services/          # Daemons: ollama, open-webui, monitoring, smb-mount, syncthing, icloud-backup, superwhisper
+│   ├── services/          # Daemons: ollama, open-webui, monitoring, smb-mount, icloud-backup, superwhisper
 │   ├── hosts/             # Darwin: a6mbp, mbp, studio; NixOS: gnarbox
 │   └── dev-envs/          # VA project shells (see dev-envs/AGENTS.md)
 └── overlays/              # Single overlay: nixpkgs-unstable → pkgs.unstable
@@ -139,7 +139,7 @@ Every `.nix` file under `modules/` is auto-imported by import-tree. Each module 
   flake.modules.darwin.a6mbp = { pkgs, ... }: {
     imports = with inputs.self.modules.darwin; [
       fonts nix-settings zsh homebrew editors git cli-tools
-      syncthing  # services
+      superwhisper  # services
     ];
     # Host-specific config...
   };
@@ -191,7 +191,7 @@ grep -E "services\." modules/hosts/*.nix
 ## Gotchas
 
 - `_options.nix` must exist — declares the `flake.modules` option type that import-tree merges into
-- Darwin services that reference Homebrew binaries should use `${config.homebrew.prefix}/bin/{tool}` (see `services/syncthing.nix`) rather than hardcoding the Homebrew prefix
+- Darwin services that reference Homebrew binaries should use `${config.homebrew.prefix}/bin/{tool}` (see `services/superwhisper.nix`) rather than hardcoding the Homebrew prefix
 - Darwin services require the tool installed via Homebrew first (Nix packages alone aren't enough for launchd)
 - NixOS stubs exist in service modules (`# TODO: Implement NixOS equivalent`) — these are intentional placeholders
 - 2 git remotes: primary on git.snowboardtechie.com, push mirror on GitHub

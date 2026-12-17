@@ -19,7 +19,6 @@
       # Desktop features
       gaming
       # Service modules
-      syncthing
       superwhisper
       hermes
     ];
@@ -43,7 +42,6 @@
 
     # === Enable Services ===
 
-    services.syncthing.enable = true;
     services.superwhisper.enable = true;
     services.tailscale.enable = true;
     services.hermes = {
@@ -63,7 +61,6 @@
         "pinentry-mac" # GPG pinentry for macOS
         "podman" # Container runtime
         "podman-compose" # Compose for podman
-        "syncthing"
       ];
 
       # Additional casks for this host

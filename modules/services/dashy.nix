@@ -193,12 +193,6 @@
                   url = "https://ai.thompson.codes";
                   icon = "🦙";
                 })
-                (item {
-                  title = "Syncthing";
-                  description = "File synchronization; inspect health in Grafana";
-                  url = grafanaHealth;
-                  icon = "🔄";
-                })
               ];
             }
           ];

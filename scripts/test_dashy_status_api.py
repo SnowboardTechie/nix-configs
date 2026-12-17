@@ -382,8 +382,7 @@ class StudioWiringTest(unittest.TestCase):
         # remain active).
         self.assertEqual(
             {"Open WebUI", "Grafana", "Artifact Shelf", "Pi Bots Voice",
-             "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama",
-             "Syncthing"},
+             "Plex", "Jellyfin", "Prometheus", "Grafana Alloy", "Alertmanager", "Loki", "Ollama"},
             set(dotted.values()),
         )
         self.assertEqual(self.conf["tiles"]["Hermes"], {"statusCheck": "false"})

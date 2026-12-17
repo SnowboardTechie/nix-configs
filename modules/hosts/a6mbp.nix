@@ -15,7 +15,6 @@
       cli-tools
       element
       # Service modules
-      syncthing
       superwhisper
     ];
 
@@ -38,7 +37,6 @@
 
     # === Enable Services ===
 
-    services.syncthing.enable = true;
     services.superwhisper.enable = true;
 
     # === Host-specific System Packages ===
@@ -65,7 +63,6 @@
         "pinentry-mac" # GPG pinentry for macOS
         "podman" # Container runtime
         "podman-compose" # Compose for podman
-        "syncthing"
         "ykman" # YubiKey Manager CLI
       ];
 

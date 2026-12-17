@@ -2,7 +2,7 @@
   "id": null,
   "uid": "studio-logs",
   "title": "Studio Service Logs",
-  "description": "Studio service logs from Loki: ollama, open-webui, monitoring stack, syncthing, and error logs",
+  "description": "Studio service logs from Loki: ollama, open-webui, monitoring stack, and error logs",
   "tags": ["monitoring", "studio", "logs"],
   "style": "dark",
   "timezone": "browser",
@@ -134,30 +134,6 @@
         {
           "datasource": { "type": "loki", "uid": "Loki" },
           "expr": "{host=\"studio\", filename=~\".*(prometheus|grafana|loki|promtail|node_exporter|blackbox).*\"}",
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "id": 7,
-      "title": "Syncthing",
-      "type": "logs",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
-      "datasource": { "type": "loki", "uid": "Loki" },
-      "options": {
-        "showTime": true,
-        "showLabels": false,
-        "showCommonLabels": false,
-        "wrapLogMessage": true,
-        "prettifyLogMessage": false,
-        "enableLogDetails": true,
-        "dedupStrategy": "none",
-        "sortOrder": "Descending"
-      },
-      "targets": [
-        {
-          "datasource": { "type": "loki", "uid": "Loki" },
-          "expr": "{host=\"studio\", filename=~\".*syncthing.*\"}",
           "refId": "A"
         }
       ]

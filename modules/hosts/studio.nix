@@ -3,7 +3,7 @@
 # Features: fonts, nix-settings, zsh, homebrew, editors, git, cli-tools, personal desktop
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
-# watchdog, smb-mount, syncthing, iCloud backup, Artifact Shelf, SGG Rex host,
+# watchdog, smb-mount, iCloud backup, Artifact Shelf, SGG Rex host,
 # Studio Ops Rex host, Planning Rex host, Manta bridge, Supernote Private Cloud
 # (Dashy and supernote-nas-backup retired, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
@@ -34,7 +34,6 @@
       nas-storage-health
       nas-mounts
       smb-mount
-      syncthing
       superwhisper
       icloud-backup
       hermes
@@ -91,7 +90,6 @@
     };
     services.monitoring.enable = true;
     services.smb-mount.enable = true;
-    services.syncthing.enable = true;
     services.superwhisper.enable = true;
     services.tailscale.enable = true;
     services.icloud-backup.enable = true;
@@ -591,7 +589,7 @@
 
     # Probes that must also see the right content. Each service's module adds
     # its own (Dashy, Artifact Shelf, the Pi Durable pages, Hermes, Ollama,
-    # Open WebUI, Syncthing and the monitoring stack); Jellyfin and Plex are
+    # Open WebUI and the monitoring stack); Jellyfin and Plex are
     # Studio-only casks, so theirs are here.
     services.monitoring.blackbox.contentProbes = {
       Jellyfin = {
@@ -660,7 +658,6 @@
         "python@3.11" # Kept for legacy use; open-webui now lives in a uv tool venv
         "steipete/tap/remindctl"
         "uv" # Isolated venvs + lockfiles for python tools (open-webui)
-        "syncthing"
       ];
       casks = [
         "jellyfin"
