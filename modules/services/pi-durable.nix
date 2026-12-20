@@ -169,30 +169,68 @@
         cfg.routinesProxy.port
       ];
 
+      # A normalized absolute path whose every segment matches `segment`: no
+      # empty, `.` or `..` segment and no trailing slash.
+      isAbsolutePathOf = segment: s:
+        let
+          segments = lib.splitString "/" (lib.removePrefix "/" s);
+        in
+        lib.hasPrefix "/" s
+        && !lib.hasSuffix "/" s
+        && segments != [ ]
+        && lib.all (seg: seg != "." && seg != ".." && builtins.match segment seg != null) segments;
+
       # Normalized absolute file path with no whitespace, newlines, `.`/`..`
       # segments or shell metacharacters: safe in launchd ProgramArguments and
       # activation firewall commands.
-      isSafeAbsolutePath = s:
-        let
-          segments = lib.splitString "/" (lib.removePrefix "/" s);
-        in
-        lib.hasPrefix "/" s
-        && !lib.hasSuffix "/" s
-        && segments != [ ]
-        && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+-]+" seg != null) segments;
+      isSafeAbsolutePath = isAbsolutePathOf "[A-Za-z0-9._+-]+";
 
-      # The same, but a segment may also hold spaces and `~`: iCloud Drive
-      # containers live under `~/Library/Mobile Documents/iCloud~<bundle id>`.
-      # Safe in launchd ProgramArguments (one array element each), never in a
-      # shell command.
-      isSafeAbsoluteDirWithSpaces = s:
-        let
-          segments = lib.splitString "/" (lib.removePrefix "/" s);
-        in
-        lib.hasPrefix "/" s
-        && !lib.hasSuffix "/" s
-        && segments != [ ]
-        && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+~-]([A-Za-z0-9._+~ -]*[A-Za-z0-9._+~-])?" seg != null) segments;
+      # The same, but a segment may also hold inner spaces and `~`: iCloud
+      # Drive containers live under `~/Library/Mobile Documents/iCloud~<bundle
+      # id>`. Safe in launchd ProgramArguments and quoted with
+      # `lib.escapeShellArg`, never bare in a shell command.
+      isSafeAbsoluteDirWithSpaces = isAbsolutePathOf "[A-Za-z0-9._+~-]([A-Za-z0-9._+~ -]*[A-Za-z0-9._+~-])?";
+
+      # Routine Runner's two jobs read the app's iCloud Drive container, which
+      # macOS TCC guards: a bare Nix store `node` under launchd hangs on an
+      # invisible consent prompt there (probed 2026-12-20), and a grant to a
+      # store path would cover every other proxy on the same Node and break on
+      # each Node update. Each job runs instead through its own root-owned,
+      # hardened-runtime launcher at a stable path, which holds the one Full
+      # Disk Access grant and execs `/bin/bash` on a fixed run script that
+      # `exec`s Nix's Node (modules/services/_hardenedLauncher.nix).
+      hardenedLauncher = import ./_hardenedLauncher.nix { inherit pkgs lib config; };
+      routinesProxyLauncher = hardenedLauncher {
+        name = "pi-durable-routines-proxy";
+        runScriptPath = "/etc/pi-durable-routines-proxy/run.sh";
+        identifier = "com.snowboardtechie.pi-durable-routines-proxy-launcher";
+        agentLabel = "org.nixos.pi-durable-routines-proxy";
+        launcherDir = "/usr/local/libexec/pi-durable-routines-proxy";
+        warning = "re-grant Full Disk Access if the Routines proxy reports Operation not permitted or hangs on iCloud Drive.";
+      };
+      routinesProxyRunScript = pkgs.writeText "pi-durable-routines-proxy-run.sh" ''
+        set -euo pipefail
+        cd /
+        export HOME=${lib.escapeShellArg home}
+        exec ${lib.escapeShellArg node} ${lib.escapeShellArg "${checkout}/dist/workspaces/proxies/src/routines-main.js"} serve --config ${lib.escapeShellArg cfg.routinesProxy.configFile}
+      '';
+      routinesSyncLauncher = hardenedLauncher {
+        name = "pi-durable-routines-sync";
+        runScriptPath = "/etc/pi-durable-routines-sync/run.sh";
+        identifier = "com.snowboardtechie.pi-durable-routines-sync-launcher";
+        agentLabel = "org.nixos.pi-durable-routines-sync";
+        launcherDir = "/usr/local/libexec/pi-durable-routines-sync";
+        warning = "re-grant Full Disk Access if Routine Runner vault sync reports Operation not permitted or hangs on iCloud Drive.";
+      };
+      # PATH: Homebrew's gpg (signed commits), the system profile's git, and
+      # /usr/bin's ssh (the push) and brctl (evicted iCloud Drive files).
+      routinesSyncRunScript = pkgs.writeText "pi-durable-routines-sync-run.sh" ''
+        set -euo pipefail
+        cd /
+        export HOME=${lib.escapeShellArg home}
+        export PATH=${lib.escapeShellArg "${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin"}
+        exec ${lib.escapeShellArg node} ${lib.escapeShellArg "${checkout}/dist/workspaces/proxies/src/routines-sync-main.js"} sync --source ${lib.escapeShellArg cfg.routinesSync.sourceDir} --vault ${lib.escapeShellArg cfg.routinesSync.vaultDir} --commit --metrics-file ${lib.escapeShellArg cfg.routinesSync.metricsFile}
+      '';
 
       # Canonical dotted-quad only (octets 0-255, no leading zeros, whitespace
       # or newline), so a value can never widen or add a tinyproxy directive.
@@ -534,12 +572,8 @@
         cfg.githubProxy.port
         cfg.githubProxy.serviceListener.port
         cfg.githubProxy.readListener.port
-        cfg.searchProxy.port
-        cfg.mailProxy.port
-        cfg.remindersProxy.port
-        cfg.calendarProxy.port
-        cfg.routinesProxy.port
-      ] ++ pagePorts
+      ] ++ capabilityProxyPorts
+        ++ pagePorts
         ++ cfg.secondBrainServiceNetwork.portForwarderPorts;
       secondBrainSandboxPfRules = pkgs.writeText "pi-durable-second-brain-sandbox.pf" (confinement {
         title = "Pi Durable second-brain sandbox network isolation";
@@ -2654,8 +2688,10 @@
         # 2026-12-20-routine-runner-app-and-second-brain-sync-plan.md): on the
         # proxies' Nix Node (sharing its one application firewall exception),
         # binding every service network gateway named in its config file. It
-        # reads and writes Routine Runner's iCloud Drive container itself; HOME
-        # only, no secret.
+        # reads and writes Routine Runner's iCloud Drive container itself, so
+        # launchd starts it through its hardened launcher (TCC, above); the
+        # exec'd Node still owns the socket, hence `nodeListens`. HOME only, no
+        # secret.
         (lib.mkIf cfg.routinesProxy.enable {
           assertions = [
             {
@@ -2677,19 +2713,16 @@
           ];
 
           launchd.user.agents.pi-durable-routines-proxy.serviceConfig = {
-            ProgramArguments = [
-              node
-              "${checkout}/dist/workspaces/proxies/src/routines-main.js"
-              "serve"
-              "--config"
-              cfg.routinesProxy.configFile
-            ];
-            EnvironmentVariables.HOME = home;
+            ProgramArguments = [ routinesProxyLauncher.launcherPath ];
             RunAtLoad = true;
             KeepAlive = true;
             StandardOutPath = "/tmp/pi-durable-routines-proxy.log";
             StandardErrorPath = "/tmp/pi-durable-routines-proxy.error.log";
           };
+
+          environment.etc."pi-durable-routines-proxy/run.sh".source = routinesProxyRunScript;
+
+          system.activationScripts.extraActivation.text = routinesProxyLauncher.activation;
         })
 
         # The host side of planning on VMs: the planning network's pf anchor,
@@ -3668,7 +3701,8 @@
 
         # Independent of `enable` (the paused host SGG service): Routine
         # Runner's one-way vault projection, a pass every intervalSeconds on
-        # Nix's Node. PATH carries the system profile's git, Homebrew's gpg
+        # Nix's Node, started through its hardened launcher (TCC, above). Its
+        # run script's PATH carries the system profile's git, Homebrew's gpg
         # (signed vault commits), /usr/bin's ssh (the push) and brctl
         # (downloading evicted iCloud Drive files). Nothing secret.
         (lib.mkIf cfg.routinesSync.enable (lib.mkMerge [
@@ -3701,23 +3735,10 @@
               }
             ];
 
+            # Through its hardened launcher (TCC, above); HOME and PATH come
+            # from its run script.
             launchd.user.agents.pi-durable-routines-sync.serviceConfig = {
-              ProgramArguments = [
-                node
-                "${checkout}/dist/workspaces/proxies/src/routines-sync-main.js"
-                "sync"
-                "--source"
-                cfg.routinesSync.sourceDir
-                "--vault"
-                cfg.routinesSync.vaultDir
-                "--commit"
-                "--metrics-file"
-                cfg.routinesSync.metricsFile
-              ];
-              EnvironmentVariables = {
-                HOME = home;
-                PATH = "${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
-              };
+              ProgramArguments = [ routinesSyncLauncher.launcherPath ];
               StartInterval = cfg.routinesSync.intervalSeconds;
               RunAtLoad = true;
               ProcessType = "Background";
@@ -3727,6 +3748,10 @@
               StandardOutPath = "/tmp/pi-durable-routines-sync.log";
               StandardErrorPath = "/tmp/pi-durable-routines-sync.error.log";
             };
+
+            environment.etc."pi-durable-routines-sync/run.sh".source = routinesSyncRunScript;
+
+            system.activationScripts.extraActivation.text = routinesSyncLauncher.activation;
           }
 
           (lib.optionalAttrs (options.services ? monitoring) {

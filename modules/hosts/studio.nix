@@ -546,11 +546,7 @@
     # Routine Runner's vault sync: every 15 minutes the app's iCloud Drive
     # container becomes ~/second-brain/routines/ (one way), committed signed
     # and pushed.
-    services.pi-durable.routinesSync = {
-      enable = true;
-      sourceDir = "/Users/bryan/Library/Mobile Documents/iCloud~com~snowboardtechie~routine-runner/Documents";
-      vaultDir = "/Users/bryan/second-brain";
-    };
+    services.pi-durable.routinesSync.enable = true;
 
     # Dedicated SGG Rex host (durable-pi-workspace#632): supervises
     # `sgg-rex-host.sh run` under launchd KeepAlive so the `SGG Pre-Review`

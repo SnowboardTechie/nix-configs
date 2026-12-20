@@ -5024,6 +5024,22 @@ ROUTINES_PROXY = f"{AGENTS}.pi-durable-routines-proxy.serviceConfig"
 ROUTINES_SYNC = f"{AGENTS}.pi-durable-routines-sync.serviceConfig"
 ROUTINES_SOURCE = f"{HOME}/Library/Mobile Documents/iCloud~com~snowboardtechie~routine-runner/Documents"
 ROUTINES_METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
+ROUTINES_PROXY_LAUNCHER = "/usr/local/libexec/pi-durable-routines-proxy/launcher"
+ROUTINES_SYNC_LAUNCHER = "/usr/local/libexec/pi-durable-routines-sync/launcher"
+ROUTINES_PROXY_RUN = 'builtins.readFile config.environment.etc."pi-durable-routines-proxy/run.sh".source'
+ROUTINES_SYNC_RUN = 'builtins.readFile config.environment.etc."pi-durable-routines-sync/run.sh".source'
+MODEL_PROXY_NODE = f"builtins.head {AGENTS}.pi-durable-model-proxy.serviceConfig.ProgramArguments"
+EXTRA_ACTIVATION = "config.system.activationScripts.extraActivation.text"
+
+
+def routines_launcher_activation(name, label):
+    """The `_hardenedLauncher.nix` activation lines that must reach extraActivation for one launcher."""
+    return [
+        f'/usr/bin/install -d -m 0755 -o root -g wheel "/usr/local/libexec/{name}"',
+        f'/usr/bin/codesign --force --sign - --options runtime --identifier com.snowboardtechie.{name}-launcher "/usr/local/libexec/{name}/launcher.tmp"',
+        f'{name.replace("-", "_")}_current_rev=$(/bin/cat "/usr/local/libexec/{name}/launcher.rev" 2>/dev/null || true)',
+        f'/bin/launchctl bootout "gui/${name.replace("-", "_")}_uid/{label}"',
+    ]
 # Every pf anchor on Studio, by its rules file expression.
 EVERY_PF_RULES_FILE = {
     "sandbox": PF_RULES,
@@ -5049,27 +5065,60 @@ class Routines(unittest.TestCase):
             studio("{ }", f'let o = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio.options.services.pi-durable; in {{ enable = o.routinesProxy.enable.default; port = o.routinesProxy.port.default; pass = o.secondBrainServiceNetwork.routinesProxy.default; sync = o.routinesSync.enable.default; interval = o.routinesSync.intervalSeconds.default; }}'),
         )
 
-    def test_proxy_agent_runs_the_contract_command_on_nix_node_without_secrets(self):
+    def test_proxy_agent_runs_its_hardened_launcher_and_the_run_script_execs_nix_node(self):
         agent = studio("{ }", ROUTINES_PROXY)
-        node, *rest = agent["ProgramArguments"]
-        self.assertRegex(node, r"^/nix/store/[0-9a-z]{32}-nodejs-slim-24\.[0-9.]+/bin/node$")
-        self.assertEqual(node, studio("{ }", f"builtins.head {AGENTS}.pi-durable-model-proxy.serviceConfig.ProgramArguments"))
         self.assertEqual("org.nixos.pi-durable-routines-proxy", agent["Label"])
-        self.assertEqual(
-            [f"{DEPLOYMENT}/dist/workspaces/proxies/src/routines-main.js", "serve", "--config", f"{HOME}/.config/pi-durable/routines-proxy.json"],
-            rest,
-        )
-        self.assertEqual({"HOME": HOME}, agent["EnvironmentVariables"])
+        # launchd starts only the stable launcher path that holds the TCC grant; no environment in the plist.
+        self.assertEqual([ROUTINES_PROXY_LAUNCHER], agent["ProgramArguments"])
+        self.assertIsNone(agent["EnvironmentVariables"])
         self.assertIsNone(agent["WorkingDirectory"])
         self.assertIs(True, agent["RunAtLoad"])
         self.assertIs(True, agent["KeepAlive"])
         self.assertEqual("/tmp/pi-durable-routines-proxy.log", agent["StandardOutPath"])
         self.assertEqual("/tmp/pi-durable-routines-proxy.error.log", agent["StandardErrorPath"])
+        node = studio("{ }", MODEL_PROXY_NODE)
+        self.assertRegex(node, r"^/nix/store/[0-9a-z]{32}-nodejs-slim-24\.[0-9.]+/bin/node$")
+        self.assertEqual(
+            "set -euo pipefail\n"
+            "cd /\n"
+            f"export HOME={HOME}\n"
+            f"exec {node} {DEPLOYMENT}/dist/workspaces/proxies/src/routines-main.js serve --config {HOME}/.config/pi-durable/routines-proxy.json\n",
+            studio("{ }", ROUTINES_PROXY_RUN),
+        )
         custom = '{ routinesProxy.configFile = lib.mkForce "/Users/bryan/.config/pi-durable/custom-routines.json"; }'
-        self.assertEqual("/Users/bryan/.config/pi-durable/custom-routines.json", studio(custom, f"lib.last {ROUTINES_PROXY}.ProgramArguments"))
+        self.assertTrue(studio(custom, ROUTINES_PROXY_RUN).endswith(" serve --config /Users/bryan/.config/pi-durable/custom-routines.json\n"))
+
+    def test_launchers_install_through_extra_activation_beside_the_rest(self):
+        activation = studio("{ }", EXTRA_ACTIVATION)
+        for name, label in (("pi-durable-routines-proxy", "org.nixos.pi-durable-routines-proxy"),
+                            ("pi-durable-routines-sync", "org.nixos.pi-durable-routines-sync")):
+            with self.subTest(name):
+                for line in routines_launcher_activation(name, label):
+                    self.assertEqual(1, activation.count(line), line)
+        self.assertIn("re-grant Full Disk Access if the Routines proxy reports Operation not permitted or hangs on iCloud Drive.", activation)
+        self.assertIn("re-grant Full Disk Access if Routine Runner vault sync reports Operation not permitted or hangs on iCloud Drive.", activation)
+        # The other activation blocks stay: Node's firewall exception and the second-brain service anchor's loader.
+        self.assertEqual(1, activation.count(NODE_FIREWALL))
+        self.assertIn("# === pi-durable second-brain service network isolation (pf) ===", activation)
+        # Off: neither launcher, run script nor agent.
+        off = studio(
+            "{ routinesProxy.enable = lib.mkForce false; secondBrainServiceNetwork.routinesProxy = lib.mkForce false; routinesSync.enable = lib.mkForce false; }",
+            f"""{{
+              activation = {EXTRA_ACTIVATION};
+              etc = builtins.filter (lib.hasPrefix "pi-durable-routines") (builtins.attrNames config.environment.etc);
+              agents = builtins.filter (lib.hasPrefix "pi-durable-routines") (builtins.attrNames config.launchd.user.agents);
+            }}""",
+        )
+        self.assertNotIn("/usr/local/libexec/pi-durable-routines", off["activation"])
+        self.assertEqual([], off["etc"])
+        self.assertEqual([], off["agents"])
+        self.assertEqual(
+            ["pi-durable-routines-proxy/run.sh", "pi-durable-routines-sync/run.sh"],
+            studio("{ }", 'builtins.filter (lib.hasPrefix "pi-durable-routines") (builtins.attrNames config.environment.etc)'),
+        )
 
     def test_proxy_alone_grants_nix_node_its_one_firewall_exception(self):
-        node = studio("{ }", f"builtins.head {ROUTINES_PROXY}.ProgramArguments")
+        node = studio("{ }", MODEL_PROXY_NODE)
         others_off = NO_CAPABILITY_PROXIES.replace("routinesProxy.enable = lib.mkForce false;", "")
         only = (
             f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} "
@@ -5105,16 +5154,6 @@ class Routines(unittest.TestCase):
         moved = studio("{ routinesProxy.port = lib.mkForce 9905; }", f"builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE}")
         self.assertIn("to 192.168.133.1 port 9905 flags", moved)
         self.assertNotIn("port 8905 ", moved)
-
-    def test_8905_parses_under_pfctl(self):
-        built = nix(
-            "build", "--impure", "--no-link", "--print-out-paths", "--expr",
-            studio_expr("{ }", f'pkgs.writeText "pi-durable-second-brain-service.pf" (builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE})'),
-        ).strip().splitlines()[-1]
-        parsed = subprocess.run(["/sbin/pfctl", "-nvf", built], text=True, capture_output=True)
-        self.assertEqual(0, parsed.returncode, parsed.stderr)
-        self.assertIn("pass in quick inet proto tcp from 192.168.133.0/24 to 192.168.133.1 port = 8905 flags S/SA keep state",
-                      parsed.stdout.splitlines())
 
     def test_every_other_vm_network_refuses_8905(self):
         # Smuggling 8905 through an unrelated network's pass is refused, with the proxy on or off.
@@ -5172,23 +5211,11 @@ class Routines(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.assertTrue(any(expected in m for m in failed), failed)
 
-    def test_sync_agent_runs_every_15_minutes_and_commits(self):
+    def test_sync_agent_runs_every_15_minutes_through_its_launcher_and_commits(self):
         agent = studio("{ }", ROUTINES_SYNC)
         self.assertEqual("org.nixos.pi-durable-routines-sync", agent["Label"])
-        node, *rest = agent["ProgramArguments"]
-        self.assertRegex(node, r"^/nix/store/[0-9a-z]{32}-nodejs-slim-24\.[0-9.]+/bin/node$")
-        self.assertEqual([
-            f"{DEPLOYMENT}/dist/workspaces/proxies/src/routines-sync-main.js", "sync",
-            "--source", ROUTINES_SOURCE,
-            "--vault", f"{HOME}/second-brain",
-            "--commit",
-            "--metrics-file", f"{ROUTINES_METRICS}/routines-sync.prom",
-        ], rest)
-        # git (system profile), gpg (Homebrew), ssh and brctl (/usr/bin).
-        self.assertEqual({
-            "HOME": HOME,
-            "PATH": "/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
-        }, agent["EnvironmentVariables"])
+        self.assertEqual([ROUTINES_SYNC_LAUNCHER], agent["ProgramArguments"])
+        self.assertIsNone(agent["EnvironmentVariables"])
         self.assertEqual(900, agent["StartInterval"])
         self.assertIs(True, agent["RunAtLoad"])
         self.assertIsNone(agent["KeepAlive"])
@@ -5198,8 +5225,32 @@ class Routines(unittest.TestCase):
         self.assertEqual(120, agent["ExitTimeOut"])
         self.assertEqual("/tmp/pi-durable-routines-sync.log", agent["StandardOutPath"])
         self.assertEqual("/tmp/pi-durable-routines-sync.error.log", agent["StandardErrorPath"])
+        node = studio("{ }", MODEL_PROXY_NODE)
+        # git (system profile), gpg (Homebrew), ssh and brctl (/usr/bin); the source path quoted for its spaces.
+        self.assertEqual(
+            "set -euo pipefail\n"
+            "cd /\n"
+            f"export HOME={HOME}\n"
+            "export PATH=/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin\n"
+            f"exec {node} {DEPLOYMENT}/dist/workspaces/proxies/src/routines-sync-main.js sync "
+            f"--source '{ROUTINES_SOURCE}' --vault {HOME}/second-brain --commit "
+            f"--metrics-file {ROUTINES_METRICS}/routines-sync.prom\n",
+            studio("{ }", ROUTINES_SYNC_RUN),
+        )
         moved = studio("{ routinesSync.intervalSeconds = lib.mkForce 300; }", f"{ROUTINES_SYNC}.StartInterval")
         self.assertEqual(300, moved)
+
+    def test_sync_run_script_parses_and_keeps_the_source_one_argument(self):
+        built = nix(
+            "build", "--impure", "--no-link", "--print-out-paths", "--expr",
+            studio_expr("{ }", 'config.environment.etc."pi-durable-routines-sync/run.sh".source'),
+        ).strip().splitlines()[-1]
+        subprocess.run(["/bin/bash", "-n", built], check=True)
+        exec_line = [l for l in Path(built).read_text().splitlines() if l.startswith("exec ")][0]
+        # Replace exec with printf so bash's own word splitting shows the argv node would get.
+        argv = subprocess.run(["/bin/bash", "-c", "printf '%s\\n' " + exec_line[len("exec "):]],
+                              text=True, capture_output=True, check=True).stdout.splitlines()
+        self.assertEqual(["--source", ROUTINES_SOURCE], argv[3:5])
 
     def test_sync_is_independent_of_the_host_sgg_service_and_off_when_disabled(self):
         self.assertIn("pi-durable-routines-sync", studio("{ enable = lib.mkForce false; routinesProxy.enable = lib.mkForce false; secondBrainServiceNetwork.routinesProxy = lib.mkForce false; }", SUMMARY)["agents"])
