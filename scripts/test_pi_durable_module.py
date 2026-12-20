@@ -3914,7 +3914,8 @@ class CapabilityProxies(unittest.TestCase):
         # Search or Mail proxy alone (without model/github/forge or the other Node proxy) still grants Nix Node its single firewall exception.
         base_no_node = (
             f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
-            f"{NO_PLANNING} remindersProxy.enable = lib.mkForce false; calendarProxy.enable = lib.mkForce false; }}"
+            f"{NO_PLANNING} remindersProxy.enable = lib.mkForce false; calendarProxy.enable = lib.mkForce false; "
+            f"routinesProxy.enable = lib.mkForce false; }}"
         )
         for opt, other in (("searchProxy", "mailProxy"), ("mailProxy", "searchProxy")):
             with self.subTest(only=opt):
@@ -5040,6 +5041,8 @@ def routines_launcher_activation(name, label):
         f'{name.replace("-", "_")}_current_rev=$(/bin/cat "/usr/local/libexec/{name}/launcher.rev" 2>/dev/null || true)',
         f'/bin/launchctl bootout "gui/${name.replace("-", "_")}_uid/{label}"',
     ]
+
+
 # Every pf anchor on Studio, by its rules file expression.
 EVERY_PF_RULES_FILE = {
     "sandbox": PF_RULES,
@@ -5268,7 +5271,7 @@ class Routines(unittest.TestCase):
         }""")
         self.assertEqual([
             {"alert": "RoutinesSyncFailed", "expr": "routines_sync_success == 0", "for": "30m"},
-            {"alert": "RoutinesSyncOverdue", "expr": "time() - routines_sync_last_run_timestamp_seconds > 2700", "for": "15m"},
+            {"alert": "RoutinesSyncOverdue", "expr": "time() - routines_sync_last_run_timestamp_seconds > 2700 or absent(routines_sync_last_run_timestamp_seconds)", "for": "15m"},
         ], got["rules"])
         # Shared with the Manta synthesis and agent tabs: passed once.
         self.assertEqual(1, got["dirs"].count(ROUTINES_METRICS))

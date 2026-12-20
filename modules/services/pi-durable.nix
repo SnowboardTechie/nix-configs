@@ -834,7 +834,7 @@
 
       # Routine Runner's vault sync: a pass every intervalSeconds, so a
       # failure or a stall shows within the hour.
-      routinesSyncRunbook = "Look at /tmp/pi-durable-routines-sync.error.log, then run `node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/proxies/src/routines-sync-main.js sync` with the agent's arguments (`launchctl print gui/$(id -u)/org.nixos.pi-durable-routines-sync`) by hand.";
+      routinesSyncRunbook = "Look at /tmp/pi-durable-routines-sync.error.log; the exact command is in /etc/pi-durable-routines-sync/run.sh, and running /usr/local/libexec/pi-durable-routines-sync/launcher runs one pass by hand through the launcher that holds the Full Disk Access grant (re-grant it if the pass hangs or reports Operation not permitted on iCloud Drive).";
       routinesSyncRules = [
         {
           alert = "RoutinesSyncFailed";
@@ -848,8 +848,8 @@
         }
         {
           alert = "RoutinesSyncOverdue";
-          # Three missed passes.
-          expr = "time() - routines_sync_last_run_timestamp_seconds > ${toString (3 * cfg.routinesSync.intervalSeconds)}";
+          # Three missed passes, or none ever recorded (a first pass hung on TCC).
+          expr = "time() - routines_sync_last_run_timestamp_seconds > ${toString (3 * cfg.routinesSync.intervalSeconds)} or absent(routines_sync_last_run_timestamp_seconds)";
           "for" = "15m";
           labels = { severity = "warning"; };
           annotations = {
