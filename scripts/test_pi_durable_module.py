@@ -225,7 +225,8 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
     "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
     "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
-    "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-agent-tabs",
+    "pi-durable-search-proxy", "pi-durable-second-brain-manta-synthesis", "pi-durable-second-brain-sandbox-proxy",
+    "pi-durable-sgg-agent-tabs",
     "pi-durable-sgg-manta-synthesis", "pi-durable-sgg-prep",
     "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
 ])
@@ -793,7 +794,7 @@ class ReplayProxy(unittest.TestCase):
 SAMPLER_ONLY = (
     "{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
     f"replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; "
-    "sggMantaSynthesis.enable = lib.mkForce false; sggAgentTabs.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
+    "sggMantaSynthesis.enable = lib.mkForce false; secondBrainMantaSynthesis.enable = lib.mkForce false; sggAgentTabs.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
 )
 
 
@@ -4677,6 +4678,92 @@ class SggMantaSynthesis(unittest.TestCase):
                                 cwd=REPO, text=True, capture_output=True)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("sggMantaSynthesis.hour", result.stderr)
+
+
+SB_SYNTHESIS = "config.launchd.user.agents.pi-durable-second-brain-manta-synthesis.serviceConfig"
+
+
+class SecondBrainMantaSynthesis(unittest.TestCase):
+    """The overnight second-brain Manta synthesis agent."""
+
+    def test_studio_runs_it_nightly_on_nix_node(self):
+        agent = studio("{ }", SB_SYNTHESIS)
+        self.assertEqual("org.nixos.pi-durable-second-brain-manta-synthesis", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, r"^/nix/store/[a-z0-9]{32}-nodejs-slim-24[^/]*/bin/node$")
+        self.assertEqual([
+            f"{DEPLOYMENT}/dist/workspaces/second-brain/src/manta-synthesis/main.js", "run",
+            "--vault-dir", f"{HOME}/second-brain",
+            "--state-dir", f"{HOME}/.local/state/pi-durable/second-brain-host/manta-synthesis",
+            "--metrics-dir", SYNTHESIS_METRICS,
+        ], rest)
+        self.assertEqual({
+            "HOME": HOME,
+            "PATH": f"{HOME}/.local/share/uv/tools/supernote/bin:/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+        }, agent["EnvironmentVariables"])
+        self.assertEqual([{"Hour": 2, "Minute": 5, "Day": None, "Month": None, "Weekday": None}],
+                         agent["StartCalendarInterval"])
+        self.assertIsNone(agent["RunAtLoad"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertIsNone(agent["StartInterval"])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertTrue(agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual(180, agent["ExitTimeOut"])
+        self.assertEqual("/tmp/pi-durable-second-brain-manta-synthesis.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/pi-durable-second-brain-manta-synthesis.error.log", agent["StandardErrorPath"])
+
+    def test_schedule_follows_hour_and_minute(self):
+        got = studio("{ secondBrainMantaSynthesis.hour = lib.mkForce 23; secondBrainMantaSynthesis.minute = lib.mkForce 45; }",
+                     f"map (i: {{ inherit (i) Hour Minute; }}) {SB_SYNTHESIS}.StartCalendarInterval")
+        self.assertEqual([{"Hour": 23, "Minute": 45}], got)
+
+    def test_alert_and_metrics_dir_once(self):
+        got = studio("{ }", """{
+          rules = map (r: { inherit (r) alert expr labels; for = r."for" or null; })
+            (builtins.filter (r: lib.hasPrefix "SecondBrainMantaSynthesis" r.alert) config.services.monitoring.extraAlertRules);
+          dirs = config.services.monitoring.nodeExporter.textfileDirectories;
+        }""")
+        self.assertEqual([
+            {"alert": "SecondBrainMantaSynthesisFailed", "expr": "second_brain_manta_synthesis_success == 0",
+             "labels": {"severity": "warning"}, "for": None},
+            {"alert": "SecondBrainMantaSynthesisOverdue",
+             "expr": "time() - second_brain_manta_synthesis_last_success_timestamp_seconds > 129600",
+             "labels": {"severity": "warning"}, "for": "15m"},
+        ], got["rules"])
+        # Shares the SGG synthesis's (and the Private Cloud's) directory: passed once.
+        self.assertEqual(1, got["dirs"].count(SYNTHESIS_METRICS))
+        moved = studio(f'{{ secondBrainMantaSynthesis.metricsDir = lib.mkForce "{HOME}/second-brain-synthesis-metrics"; }}',
+                       "config.services.monitoring.nodeExporter.textfileDirectories")
+        self.assertEqual(1, moved.count(f"{HOME}/second-brain-synthesis-metrics"))
+        self.assertEqual(1, moved.count(SYNTHESIS_METRICS))
+        self.assertEqual(len(set(moved)), len(moved))
+
+    def test_disabled_declares_no_agent_or_alert(self):
+        got = studio("{ secondBrainMantaSynthesis.enable = lib.mkForce false; }", """{
+          agent = config.launchd.user.agents ? pi-durable-second-brain-manta-synthesis;
+          sgg = config.launchd.user.agents ? pi-durable-sgg-manta-synthesis;
+          alerts = builtins.filter (r: lib.hasPrefix "SecondBrainMantaSynthesis" r.alert) config.services.monitoring.extraAlertRules;
+        }""")
+        self.assertEqual({"agent": False, "sgg": True, "alerts": []}, got)
+
+    def test_refuses_unsafe_paths_and_out_of_range_times(self):
+        accepted, vault, state, metrics = failures(
+            "{ }",
+            '{ secondBrainMantaSynthesis.vaultDir = lib.mkForce "/Users/bryan/a b"; }',
+            '{ secondBrainMantaSynthesis.stateDir = lib.mkForce "relative"; }',
+            '{ secondBrainMantaSynthesis.metricsDir = lib.mkForce "/Users/bryan/../metrics"; }',
+        )
+        self.assertEqual([], accepted)
+        for failed in (vault, state, metrics):
+            self.assertTrue(any("secondBrainMantaSynthesis.vaultDir, stateDir and metricsDir must be normalized" in m
+                                for m in failed), failed)
+        result = subprocess.run(["nix", "eval", "--impure", "--expr",
+                                 studio_expr("{ secondBrainMantaSynthesis.hour = lib.mkForce 24; }",
+                                             SB_SYNTHESIS + ".StartCalendarInterval")],
+                                cwd=REPO, text=True, capture_output=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("secondBrainMantaSynthesis.hour", result.stderr)
 
 
 AGENT_TABS = "config.launchd.user.agents.pi-durable-sgg-agent-tabs.serviceConfig"

@@ -527,6 +527,10 @@
     # marked vault PDFs become a draft in ~/code/sgg/vault/drafts/.
     services.pi-durable.sggMantaSynthesis.enable = true;
 
+    # Overnight second-brain Manta synthesis: at 02:05 the day's personal
+    # handwritten notes and marked vault PDFs become a draft in ~/second-brain.
+    services.pi-durable.secondBrainMantaSynthesis.enable = true;
+
     # SGG Rex Agent Tabs reconciler: every 2 minutes it opens or resumes
     # pre-briefed Meeting Prep, PR pre-review, returned Manta markup and
     # Morning Brief agent tabs in the `SGG Agent Tabs` session on sgg-rex,

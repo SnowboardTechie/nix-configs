@@ -727,6 +727,31 @@
         }
       ];
 
+      # The overnight second-brain Manta synthesis: one run a night, so a
+      # failure stays until the next night's run succeeds.
+      secondBrainMantaSynthesisRules = [
+        {
+          alert = "SecondBrainMantaSynthesisFailed";
+          expr = "second_brain_manta_synthesis_success == 0";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "The overnight second-brain Manta synthesis failed";
+            description = "The last overnight run of the second-brain Manta synthesis failed, so no draft of the day's personal handwritten notes reached ~/second-brain. Look at /tmp/pi-durable-second-brain-manta-synthesis.error.log, then run `node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/second-brain/src/manta-synthesis/main.js run` with the agent's arguments by hand.";
+          };
+        }
+        {
+          alert = "SecondBrainMantaSynthesisOverdue";
+          # Nightly: 36 hours is one missed night plus slack.
+          expr = "time() - second_brain_manta_synthesis_last_success_timestamp_seconds > ${toString (36 * 3600)}";
+          "for" = "15m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "No successful overnight second-brain Manta synthesis in over 36 hours";
+            description = "The last successful second-brain Manta synthesis is {{ $value | humanizeDuration }} old (scheduled nightly at ${toString cfg.secondBrainMantaSynthesis.hour}:${lib.fixedWidthNumber 2 cfg.secondBrainMantaSynthesis.minute}). Look at /tmp/pi-durable-second-brain-manta-synthesis.error.log and `launchctl print gui/$(id -u)/org.nixos.pi-durable-second-brain-manta-synthesis`.";
+          };
+        }
+      ];
+
       # The SGG Rex Agent Tabs reconciler: a pass every intervalSeconds, so
       # a failure or a stall shows within minutes.
       sggAgentTabsRules = [
@@ -1908,6 +1933,43 @@
             default = "${home}/.local/state/supernote-private-cloud/metrics";
             defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/supernote-private-cloud/metrics"'';
             description = "node_exporter textfile directory for `sgg_manta_synthesis_*` metrics (`--metrics-dir`).";
+          };
+        };
+
+        secondBrainMantaSynthesis = {
+          enable = lib.mkEnableOption ''
+            the overnight second-brain Manta synthesis
+            (`org.nixos.pi-durable-second-brain-manta-synthesis`): once a night it
+            reads the day's personal handwritten Manta pages and marked vault PDFs
+            and writes a draft into the personal vault'';
+          hour = lib.mkOption {
+            type = lib.types.ints.between 0 23;
+            default = 2;
+            description = "Hour of the nightly run (launchd StartCalendarInterval).";
+          };
+          minute = lib.mkOption {
+            type = lib.types.ints.between 0 59;
+            # Five minutes after the SGG synthesis's 02:00.
+            default = 5;
+            description = "Minute of the nightly run (launchd StartCalendarInterval).";
+          };
+          vaultDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/second-brain";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/second-brain"'';
+            description = "The personal vault the synthesis writes its draft into (`--vault-dir`).";
+          };
+          stateDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/pi-durable/second-brain-host/manta-synthesis";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/pi-durable/second-brain-host/manta-synthesis"'';
+            description = "Host-only state (watermarks) of the synthesis (`--state-dir`), never mounted into a VM.";
+          };
+          metricsDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/supernote-private-cloud/metrics";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/supernote-private-cloud/metrics"'';
+            description = "node_exporter textfile directory for `second_brain_manta_synthesis_*` metrics (`--metrics-dir`).";
           };
         };
 
@@ -3259,6 +3321,58 @@
             services.monitoring = {
               nodeExporter.textfileDirectories = [ cfg.sggMantaSynthesis.metricsDir ];
               extraAlertRules = sggMantaSynthesisRules;
+            };
+          })
+        ]))
+
+        # A nightly host job on Nix's Node, like the SGG synthesis above but
+        # writing into the personal vault. Nothing secret.
+        (lib.mkIf cfg.secondBrainMantaSynthesis.enable (lib.mkMerge [
+          {
+            assertions = [
+              {
+                assertion = lib.all isSafeAbsolutePath [
+                  cfg.secondBrainMantaSynthesis.vaultDir
+                  cfg.secondBrainMantaSynthesis.stateDir
+                  cfg.secondBrainMantaSynthesis.metricsDir
+                ];
+                message = "services.pi-durable.secondBrainMantaSynthesis.vaultDir, stateDir and metricsDir must be normalized absolute paths without whitespace, newlines or shell metacharacters";
+              }
+            ];
+
+            launchd.user.agents.pi-durable-second-brain-manta-synthesis.serviceConfig = {
+              ProgramArguments = [
+                node
+                "${checkout}/dist/workspaces/second-brain/src/manta-synthesis/main.js"
+                "run"
+                "--vault-dir"
+                cfg.secondBrainMantaSynthesis.vaultDir
+                "--state-dir"
+                cfg.secondBrainMantaSynthesis.stateDir
+                "--metrics-dir"
+                cfg.secondBrainMantaSynthesis.metricsDir
+              ];
+              EnvironmentVariables = {
+                HOME = home;
+                PATH = "${home}/.local/share/uv/tools/supernote/bin:${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+              };
+              StartCalendarInterval = [{
+                Hour = cfg.secondBrainMantaSynthesis.hour;
+                Minute = cfg.secondBrainMantaSynthesis.minute;
+              }];
+              ProcessType = "Background";
+              LowPriorityIO = true;
+              Nice = 10;
+              ExitTimeOut = 180;
+              StandardOutPath = "/tmp/pi-durable-second-brain-manta-synthesis.log";
+              StandardErrorPath = "/tmp/pi-durable-second-brain-manta-synthesis.error.log";
+            };
+          }
+
+          (lib.optionalAttrs (options.services ? monitoring) {
+            services.monitoring = {
+              nodeExporter.textfileDirectories = [ cfg.secondBrainMantaSynthesis.metricsDir ];
+              extraAlertRules = secondBrainMantaSynthesisRules;
             };
           })
         ]))
