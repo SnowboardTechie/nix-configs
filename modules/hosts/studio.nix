@@ -357,6 +357,11 @@
       mailProxy.enable = false;
       remindersProxy.enable = true;
       calendarProxy.enable = true;
+      # Routines proxy (8905, durable-pi-workspace vault
+      # 2026-12-20-routine-runner-app-and-second-brain-sync-plan.md): Bob's
+      # MCP view of Routine Runner's iCloud Drive container, on Nix's Node, no
+      # secret. It exits 1 until ~/.config/pi-durable/routines-proxy.json exists.
+      routinesProxy.enable = true;
       # Planning on VMs (durable-pi-workspace#48, #535): `container network
       # create --internal --subnet 192.168.129.0/24 pi-durable-planning`, its
       # gateway and subnets. The VM supervisor runs planning's VMs; its port
@@ -441,9 +446,9 @@
       # `pi-second-brain-vm`. Its anchor VM comes sixth. pf passes it to the
       # model proxy (8892), the Forgejo proxy (8894), the SSH port forwarder
       # for `pi-second-brain-work` (8896), and the active capability host
-      # proxies (keyless Search 8901, Reminders 8903, Calendar 8904), and nothing
-      # else (Mail 8902 stays off to minimize secrets; never a sandbox proxy,
-      # replay proxy or GitHub proxy).
+      # proxies (keyless Search 8901, Reminders 8903, Calendar 8904, Routines
+      # 8905), and nothing else (Mail 8902 stays off to minimize secrets; never
+      # a sandbox proxy, replay proxy or GitHub proxy).
       secondBrainServiceNetwork = {
         enable = true;
         network = "pi-durable-second-brain-service";
@@ -455,6 +460,7 @@
         mailProxy = false;
         remindersProxy = true;
         calendarProxy = true;
+        routinesProxy = true;
       };
       # Second-brain's sandbox network (durable-pi-workspace#480): `container
       # network create --internal --subnet 192.168.134.0/24
@@ -532,6 +538,15 @@
     # Morning Brief agent tabs in the `SGG Agent Tabs` session on sgg-rex,
     # and installs the `sgg-agent-tabs` command sgg-tui's `p` hotkey calls.
     services.pi-durable.sggAgentTabs.enable = true;
+
+    # Routine Runner's vault sync: every 15 minutes the app's iCloud Drive
+    # container becomes ~/second-brain/routines/ (one way), committed signed
+    # and pushed.
+    services.pi-durable.routinesSync = {
+      enable = true;
+      sourceDir = "/Users/bryan/Library/Mobile Documents/iCloud~com~snowboardtechie~routine-runner/Documents";
+      vaultDir = "/Users/bryan/second-brain";
+    };
 
     # Dedicated SGG Rex host (durable-pi-workspace#632): supervises
     # `sgg-rex-host.sh run` under launchd KeepAlive so the `SGG Pre-Review`

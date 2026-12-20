@@ -133,8 +133,9 @@ SGG_SANDBOX_PF_RULES = (
 # Second-brain's service network's anchor (durable-pi-workspace#480, #495, #496):
 # its service VM (`pi-second-brain-vm`) reaches the model proxy (8892), the
 # Forgejo proxy (8894), the SSH port forwarder for `pi-second-brain-work`
-# (8896), and all four capability host proxies (Search 8901, Mail 8902,
-# Reminders 8903, Calendar 8904) on its own gateway, and nothing else.
+# (8896), and the capability host proxies (Search 8901, Mail 8902,
+# Reminders 8903, Calendar 8904, Routines 8905) on its own gateway, and nothing
+# else. Studio passes all of them but Mail.
 SECOND_BRAIN_SERVICE_PF_ANCHOR = "com.apple/105.pi-durable-second-brain-service"
 SECOND_BRAIN_SERVICE_IPV6 = "fd4a:c330:c4cd:c1c::/64"
 SECOND_BRAIN_SERVICE_BASE_PF_RULES = (
@@ -148,7 +149,7 @@ SECOND_BRAIN_SERVICE_BASE_PF_RULES = (
 SECOND_BRAIN_SERVICE_PF_RULES = (
     "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
     + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
-              for p in (8892, 8894, 8896, 8901, 8903, 8904)) +
+              for p in (8892, 8894, 8896, 8901, 8903, 8904, 8905)) +
     "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
     f"block return in quick on ! lo0 inet6 from {SECOND_BRAIN_SERVICE_IPV6} to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
@@ -156,7 +157,7 @@ SECOND_BRAIN_SERVICE_PF_RULES = (
 SECOND_BRAIN_SERVICE_ALL_CAPS_PF_RULES = (
     "# Pi Durable second-brain service network isolation: nix-configs modules/services/pi-durable.nix\n"
     + "".join(f"pass in quick inet proto tcp from {{ 192.168.133.0/24 }} to 192.168.133.1 port {p} flags S/SA keep state\n"
-              for p in (8892, 8894, 8896, 8901, 8902, 8903, 8904)) +
+              for p in (8892, 8894, 8896, 8901, 8902, 8903, 8904, 8905)) +
     "block return in quick on ! lo0 inet from { 192.168.133.0/24 } to any\n"
     f"block return in quick on ! lo0 inet6 from {SECOND_BRAIN_SERVICE_IPV6} to any\n"
     f"block return in quick on {{ {' '.join(BRIDGES)} }} inet6 proto {{ tcp udp }} from fe80::/10 to any\n"
@@ -225,6 +226,7 @@ STUDIO_AGENTS = sorted([
     "pi-durable-net-anchor-pi-durable-second-brain-service", "pi-durable-net-anchor-pi-durable-sgg",
     "pi-durable-net-anchor-pi-durable-sgg-sandbox", "pi-durable-net-anchor-pi-durable-sgg-service",
     "pi-durable-planning-sandbox-proxy", "pi-durable-proxy", "pi-durable-reminders-proxy", "pi-durable-replay-proxy",
+    "pi-durable-routines-proxy", "pi-durable-routines-sync",
     "pi-durable-search-proxy", "pi-durable-second-brain-sandbox-proxy", "pi-durable-sgg-agent-tabs",
     "pi-durable-sgg-manta-synthesis", "pi-durable-sgg-prep",
     "pi-durable-sgg-sandbox-proxy", "pi-durable-sgg-sandbox-replay-proxy", "pi-durable-supervisor",
@@ -242,25 +244,29 @@ SECOND_BRAIN_SANDBOX_PF_RULES_FILE = f'(builtins.head (builtins.filter (lib.hasS
 # Capability host proxies (durable-pi-workspace#495, #496, #555).
 ALL_CAPABILITY_PROXIES = (
     "searchProxy.enable = lib.mkForce true; mailProxy.enable = lib.mkForce true; "
-    "remindersProxy.enable = lib.mkForce true; calendarProxy.enable = lib.mkForce true;"
+    "remindersProxy.enable = lib.mkForce true; calendarProxy.enable = lib.mkForce true; "
+    "routinesProxy.enable = lib.mkForce true;"
 )
 ALL_SGG_CAPABILITIES = (
     "sggServiceNetwork.mailProxy = lib.mkForce true; sggServiceNetwork.calendarProxy = lib.mkForce true;"
 )
 ALL_SECOND_BRAIN_CAPABILITIES = (
     "secondBrainServiceNetwork.searchProxy = lib.mkForce true; secondBrainServiceNetwork.mailProxy = lib.mkForce true; "
-    "secondBrainServiceNetwork.remindersProxy = lib.mkForce true; secondBrainServiceNetwork.calendarProxy = lib.mkForce true;"
+    "secondBrainServiceNetwork.remindersProxy = lib.mkForce true; secondBrainServiceNetwork.calendarProxy = lib.mkForce true; "
+    "secondBrainServiceNetwork.routinesProxy = lib.mkForce true;"
 )
 NO_CAPABILITY_PROXIES = (
     "searchProxy.enable = lib.mkForce false; mailProxy.enable = lib.mkForce false; "
-    "remindersProxy.enable = lib.mkForce false; calendarProxy.enable = lib.mkForce false;"
+    "remindersProxy.enable = lib.mkForce false; calendarProxy.enable = lib.mkForce false; "
+    "routinesProxy.enable = lib.mkForce false;"
 )
 NO_SGG_CAPABILITIES = (
     "sggServiceNetwork.mailProxy = lib.mkForce false; sggServiceNetwork.calendarProxy = lib.mkForce false;"
 )
 NO_SECOND_BRAIN_CAPABILITIES = (
     "secondBrainServiceNetwork.searchProxy = lib.mkForce false; secondBrainServiceNetwork.mailProxy = lib.mkForce false; "
-    "secondBrainServiceNetwork.remindersProxy = lib.mkForce false; secondBrainServiceNetwork.calendarProxy = lib.mkForce false;"
+    "secondBrainServiceNetwork.remindersProxy = lib.mkForce false; secondBrainServiceNetwork.calendarProxy = lib.mkForce false; "
+    "secondBrainServiceNetwork.routinesProxy = lib.mkForce false;"
 )
 # Planning on VMs off: the forge broker and the planning service.
 # SGG's and second-brain's service and sandbox networks (durable-pi-workspace#555, #480)
@@ -793,7 +799,7 @@ class ReplayProxy(unittest.TestCase):
 SAMPLER_ONLY = (
     "{ enable = lib.mkForce false; modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; "
     f"replayProxy.enable = lib.mkForce false; {NO_PLANNING} {NO_CAPABILITY_PROXIES} supervisor.enable = lib.mkForce false; "
-    "sggMantaSynthesis.enable = lib.mkForce false; sggAgentTabs.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
+    "sggMantaSynthesis.enable = lib.mkForce false; sggAgentTabs.enable = lib.mkForce false; routinesSync.enable = lib.mkForce false; sampler = { enable = lib.mkForce true; hostAgent = lib.mkForce true; tailscaleHttpsPort = lib.mkForce null; }; }"
 )
 
 
@@ -4106,7 +4112,7 @@ class SecondBrainNetworks(unittest.TestCase):
         for name, rules_expr, subnet, gateway, ipv6, ports in (
             ("pi-durable-second-brain-service.pf", SECOND_BRAIN_SERVICE_PF_RULES_FILE,
              "192.168.133.0/24", "192.168.133.1", SECOND_BRAIN_SERVICE_IPV6,
-             (8892, 8894, 8896, 8901, 8903, 8904)),
+             (8892, 8894, 8896, 8901, 8903, 8904, 8905)),
             ("pi-durable-second-brain-sandbox.pf", SECOND_BRAIN_SANDBOX_PF_RULES_FILE,
              "192.168.134.0/24", "192.168.134.1", SECOND_BRAIN_SANDBOX_IPV6,
              (8888, 8894)),
@@ -4925,6 +4931,232 @@ class SggAgentTabs(unittest.TestCase):
         self.assertEqual([], low_ok)
         self.assertEqual([], high_ok)
         self.assertTrue(any("sggAgentTabs.intervalSeconds must be between 60 and 300" in m for m in too_high), too_high)
+
+
+ROUTINES_PROXY = f"{AGENTS}.pi-durable-routines-proxy.serviceConfig"
+ROUTINES_SYNC = f"{AGENTS}.pi-durable-routines-sync.serviceConfig"
+ROUTINES_SOURCE = f"{HOME}/Library/Mobile Documents/iCloud~com~snowboardtechie~routine-runner/Documents"
+ROUTINES_METRICS = f"{HOME}/.local/state/supernote-private-cloud/metrics"
+# Every pf anchor on Studio, by its rules file expression.
+EVERY_PF_RULES_FILE = {
+    "sandbox": PF_RULES,
+    "planning": PLANNING_PF_RULES_FILE,
+    "planningSandbox": PLANNING_SANDBOX_PF_RULES_FILE,
+    "sggService": SGG_SERVICE_PF_RULES_FILE,
+    "sggSandbox": SGG_SANDBOX_PF_RULES_FILE,
+    "secondBrainService": SECOND_BRAIN_SERVICE_PF_RULES_FILE,
+    "secondBrainSandbox": SECOND_BRAIN_SANDBOX_PF_RULES_FILE,
+}
+
+
+class Routines(unittest.TestCase):
+    """Routine Runner's Routines proxy (8905) and vault sync (durable-pi-workspace vault 2026-12-20 routine-runner plan)."""
+
+    def test_proxy_commissioned_on_studio_and_off_by_default(self):
+        self.assertEqual(
+            {"enable": True, "port": 8905, "configFile": f"{HOME}/.config/pi-durable/routines-proxy.json", "pass": True},
+            studio("{ }", "{ inherit (config.services.pi-durable.routinesProxy) enable port configFile; pass = config.services.pi-durable.secondBrainServiceNetwork.routinesProxy; }"),
+        )
+        self.assertEqual(
+            {"enable": False, "port": 8905, "pass": False, "sync": False, "interval": 900},
+            studio("{ }", f'let o = (builtins.getFlake "path:{REPO}").darwinConfigurations.studio.options.services.pi-durable; in {{ enable = o.routinesProxy.enable.default; port = o.routinesProxy.port.default; pass = o.secondBrainServiceNetwork.routinesProxy.default; sync = o.routinesSync.enable.default; interval = o.routinesSync.intervalSeconds.default; }}'),
+        )
+
+    def test_proxy_agent_runs_the_contract_command_on_nix_node_without_secrets(self):
+        agent = studio("{ }", ROUTINES_PROXY)
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, r"^/nix/store/[0-9a-z]{32}-nodejs-slim-24\.[0-9.]+/bin/node$")
+        self.assertEqual(node, studio("{ }", f"builtins.head {AGENTS}.pi-durable-model-proxy.serviceConfig.ProgramArguments"))
+        self.assertEqual("org.nixos.pi-durable-routines-proxy", agent["Label"])
+        self.assertEqual(
+            [f"{DEPLOYMENT}/dist/workspaces/proxies/src/routines-main.js", "serve", "--config", f"{HOME}/.config/pi-durable/routines-proxy.json"],
+            rest,
+        )
+        self.assertEqual({"HOME": HOME}, agent["EnvironmentVariables"])
+        self.assertIsNone(agent["WorkingDirectory"])
+        self.assertIs(True, agent["RunAtLoad"])
+        self.assertIs(True, agent["KeepAlive"])
+        self.assertEqual("/tmp/pi-durable-routines-proxy.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/pi-durable-routines-proxy.error.log", agent["StandardErrorPath"])
+        custom = '{ routinesProxy.configFile = lib.mkForce "/Users/bryan/.config/pi-durable/custom-routines.json"; }'
+        self.assertEqual("/Users/bryan/.config/pi-durable/custom-routines.json", studio(custom, f"lib.last {ROUTINES_PROXY}.ProgramArguments"))
+
+    def test_proxy_alone_grants_nix_node_its_one_firewall_exception(self):
+        node = studio("{ }", f"builtins.head {ROUTINES_PROXY}.ProgramArguments")
+        others_off = NO_CAPABILITY_PROXIES.replace("routinesProxy.enable = lib.mkForce false;", "")
+        only = (
+            f"{{ modelProxy.enable = lib.mkForce false; githubProxy.enable = lib.mkForce false; {NO_PLANNING} "
+            f"{others_off} routinesProxy.enable = lib.mkForce true; }}"
+        )
+        s = studio(only, SUMMARY)
+        self.assertEqual([], s["failed"])
+        self.assertIn("pi-durable-routines-proxy", s["agents"])
+        self.assertEqual(1, s["activation"].count(NODE_FIREWALL))
+        self.assertEqual(1, s["activation"].count(f"socketfilterfw --add {node} "))
+        none = only.replace("routinesProxy.enable = lib.mkForce true;", "routinesProxy.enable = lib.mkForce false;")
+        s_none = studio(none, SUMMARY)
+        self.assertEqual([], s_none["failed"])
+        self.assertNotIn("pi-durable-routines-proxy", s_none["agents"])
+        self.assertEqual(0, s_none["activation"].count(NODE_FIREWALL))
+
+    def test_8905_passed_only_on_second_brains_service_network(self):
+        rules = {name: studio("{ }", f"builtins.readFile {expr}") for name, expr in EVERY_PF_RULES_FILE.items()}
+        self.assertEqual(SECOND_BRAIN_SERVICE_PF_RULES, rules["secondBrainService"])
+        self.assertIn(
+            "pass in quick inet proto tcp from { 192.168.133.0/24 } to 192.168.133.1 port 8905 flags S/SA keep state\n",
+            rules["secondBrainService"],
+        )
+        for name, text in rules.items():
+            if name != "secondBrainService":
+                with self.subTest(anchor=name):
+                    self.assertNotIn("port 8905 ", text)
+        # With the pass off (the proxy still running), second-brain's service anchor drops 8905 too.
+        off = studio("{ secondBrainServiceNetwork.routinesProxy = lib.mkForce false; }", f"builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE}")
+        self.assertEqual(SECOND_BRAIN_SERVICE_PF_RULES.replace(
+            "pass in quick inet proto tcp from { 192.168.133.0/24 } to 192.168.133.1 port 8905 flags S/SA keep state\n", ""), off)
+        # A moved port follows into the pass.
+        moved = studio("{ routinesProxy.port = lib.mkForce 9905; }", f"builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE}")
+        self.assertIn("to 192.168.133.1 port 9905 flags", moved)
+        self.assertNotIn("port 8905 ", moved)
+
+    def test_8905_parses_under_pfctl(self):
+        built = nix(
+            "build", "--impure", "--no-link", "--print-out-paths", "--expr",
+            studio_expr("{ }", f'pkgs.writeText "pi-durable-second-brain-service.pf" (builtins.readFile {SECOND_BRAIN_SERVICE_PF_RULES_FILE})'),
+        ).strip().splitlines()[-1]
+        parsed = subprocess.run(["/sbin/pfctl", "-nvf", built], text=True, capture_output=True)
+        self.assertEqual(0, parsed.returncode, parsed.stderr)
+        self.assertIn("pass in quick inet proto tcp from 192.168.133.0/24 to 192.168.133.1 port = 8905 flags S/SA keep state",
+                      parsed.stdout.splitlines())
+
+    def test_every_other_vm_network_refuses_8905(self):
+        # Smuggling 8905 through an unrelated network's pass is refused, with the proxy on or off.
+        off = "routinesProxy.enable = lib.mkForce false; secondBrainServiceNetwork.routinesProxy = lib.mkForce false;"
+        cases = []
+        for extra in ("", off):
+            cases += [
+                ("services.pi-durable.planning.workspaceRelayPorts must differ",
+                 f"{{ {extra} planning.workspaceRelayPorts = lib.mkForce [ 8896 8905 ]; }}"),
+                ("services.pi-durable.planningSandbox.sandboxProxy.port must differ",
+                 f"{{ {extra} planningSandbox.sandboxProxy.port = lib.mkForce 8905; }}"),
+                ("must differ from each other and from modelProxy.port",
+                 f"{{ {extra} sggSandboxNetwork.sandboxProxy.port = lib.mkForce 8905; }}"),
+                ("must differ from each other and from modelProxy.port",
+                 f"{{ {extra} sggSandboxNetwork.replayProxy.port = lib.mkForce 8905; }}"),
+                ("services.pi-durable.sggServiceNetwork passes modelProxy.port",
+                 f"{{ {extra} sggServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8905 ]; }}"),
+                ("secondBrainSandboxNetwork.sandboxProxy.port and forgeBroker.port must differ",
+                 f"{{ {extra} secondBrainSandboxNetwork.sandboxProxy.port = lib.mkForce 8905; }}"),
+            ]
+        # On second-brain's service network itself, a port forwarder on 8905 is refused whether or not the pass is on.
+        cases += [
+            ("secondBrainServiceNetwork passes modelProxy.port, forgeBroker.port, portForwarderPorts and enabled capability proxy ports",
+             "{ secondBrainServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8905 ]; }"),
+            ("secondBrainServiceNetwork passes modelProxy.port, forgeBroker.port, portForwarderPorts and enabled capability proxy ports",
+             "{ secondBrainServiceNetwork.routinesProxy = lib.mkForce false; secondBrainServiceNetwork.portForwarderPorts = lib.mkForce [ 8896 8905 ]; }"),
+        ]
+        results = failures(*(settings for _, settings in cases))
+        for (expected, settings), failed in zip(cases, results):
+            with self.subTest(settings=settings):
+                self.assertTrue(any(expected in m for m in failed), failed)
+
+    def test_proxy_refuses_bad_paths_collisions_and_missing_dependencies(self):
+        cases = [
+            ("services.pi-durable.routinesProxy requires services.pi-durable.enable",
+             "{ enable = lib.mkForce false; }"),
+            ("services.pi-durable.secondBrainServiceNetwork.routinesProxy requires services.pi-durable.routinesProxy.enable and secondBrainServiceNetwork.enable",
+             "{ routinesProxy.enable = lib.mkForce false; }"),
+            ("services.pi-durable.secondBrainServiceNetwork.routinesProxy requires services.pi-durable.routinesProxy.enable and secondBrainServiceNetwork.enable",
+             "{ secondBrainServiceNetwork.enable = lib.mkForce false; secondBrainSandboxNetwork.enable = lib.mkForce false; }"),
+            ("services.pi-durable.routinesProxy.configFile must differ",
+             '{ routinesProxy.configFile = lib.mkForce "/Users/bryan/.config/pi-durable/search-proxy.json"; }'),
+        ] + [
+            ("services.pi-durable.routinesProxy.configFile must be a normalized absolute path",
+             f"{{ routinesProxy.configFile = lib.mkForce {bad}; }}")
+            for bad in BAD_PATHS
+        ] + [
+            ("services.pi-durable.routinesProxy.port must differ", f"{{ routinesProxy.port = lib.mkForce {p}; }}")
+            for p in (8888, 8889, 8892, 8893, 8894, 8899, 8900, 8790, 8791, 8792, 8896, 8897, 8898, 8901, 8903, 8904)
+        ] + [
+            ("services.pi-durable.calendarProxy.port must differ", "{ calendarProxy.port = lib.mkForce 8905; }"),
+        ]
+        results = failures(*(settings for _, settings in cases))
+        for (expected, settings), failed in zip(cases, results):
+            with self.subTest(settings=settings):
+                self.assertTrue(any(expected in m for m in failed), failed)
+
+    def test_sync_agent_runs_every_15_minutes_and_commits(self):
+        agent = studio("{ }", ROUTINES_SYNC)
+        self.assertEqual("org.nixos.pi-durable-routines-sync", agent["Label"])
+        node, *rest = agent["ProgramArguments"]
+        self.assertRegex(node, r"^/nix/store/[0-9a-z]{32}-nodejs-slim-24\.[0-9.]+/bin/node$")
+        self.assertEqual([
+            f"{DEPLOYMENT}/dist/workspaces/proxies/src/routines-sync-main.js", "sync",
+            "--source", ROUTINES_SOURCE,
+            "--vault", f"{HOME}/second-brain",
+            "--commit",
+            "--metrics-file", f"{ROUTINES_METRICS}/routines-sync.prom",
+        ], rest)
+        # git (system profile), gpg (Homebrew), ssh and brctl (/usr/bin).
+        self.assertEqual({
+            "HOME": HOME,
+            "PATH": "/opt/homebrew/bin:/run/current-system/sw/bin:/usr/bin:/bin",
+        }, agent["EnvironmentVariables"])
+        self.assertEqual(900, agent["StartInterval"])
+        self.assertIs(True, agent["RunAtLoad"])
+        self.assertIsNone(agent["KeepAlive"])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertIs(True, agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertEqual(120, agent["ExitTimeOut"])
+        self.assertEqual("/tmp/pi-durable-routines-sync.log", agent["StandardOutPath"])
+        self.assertEqual("/tmp/pi-durable-routines-sync.error.log", agent["StandardErrorPath"])
+        moved = studio("{ routinesSync.intervalSeconds = lib.mkForce 300; }", f"{ROUTINES_SYNC}.StartInterval")
+        self.assertEqual(300, moved)
+
+    def test_sync_is_independent_of_the_host_sgg_service_and_off_when_disabled(self):
+        self.assertIn("pi-durable-routines-sync", studio("{ enable = lib.mkForce false; routinesProxy.enable = lib.mkForce false; secondBrainServiceNetwork.routinesProxy = lib.mkForce false; }", SUMMARY)["agents"])
+        got = studio("{ routinesSync.enable = lib.mkForce false; }", """{
+          agent = config.launchd.user.agents ? pi-durable-routines-sync;
+          alerts = builtins.filter (r: lib.hasPrefix "RoutinesSync" r.alert) config.services.monitoring.extraAlertRules;
+        }""")
+        self.assertEqual({"agent": False, "alerts": []}, got)
+
+    def test_sync_metrics_directory_once_and_alerts(self):
+        got = studio("{ }", """{
+          rules = map (r: { inherit (r) alert expr; for = r."for" or null; })
+            (builtins.filter (r: lib.hasPrefix "RoutinesSync" r.alert) config.services.monitoring.extraAlertRules);
+          dirs = config.services.monitoring.nodeExporter.textfileDirectories;
+        }""")
+        self.assertEqual([
+            {"alert": "RoutinesSyncFailed", "expr": "routines_sync_success == 0", "for": "30m"},
+            {"alert": "RoutinesSyncOverdue", "expr": "time() - routines_sync_last_run_timestamp_seconds > 2700", "for": "15m"},
+        ], got["rules"])
+        # Shared with the Manta synthesis and agent tabs: passed once.
+        self.assertEqual(1, got["dirs"].count(ROUTINES_METRICS))
+        moved = studio(f'{{ routinesSync.metricsFile = lib.mkForce "{HOME}/routines-metrics/routines-sync.prom"; }}',
+                       "config.services.monitoring.nodeExporter.textfileDirectories")
+        self.assertEqual(1, moved.count(f"{HOME}/routines-metrics"))
+
+    def test_sync_refuses_bad_paths_and_intervals(self):
+        cases = [
+            ("routinesSync.intervalSeconds must be at least 60", "{ routinesSync.intervalSeconds = lib.mkForce 30; }"),
+            ("routinesSync.vaultDir and metricsFile must be normalized", '{ routinesSync.vaultDir = lib.mkForce "/Users/bryan/second brain"; }'),
+            ("routinesSync.vaultDir and metricsFile must be normalized", '{ routinesSync.vaultDir = lib.mkForce "relative"; }'),
+            ("routinesSync.vaultDir and metricsFile must be normalized", '{ routinesSync.metricsFile = lib.mkForce "/Users/bryan/m/../x.prom"; }'),
+            ("routinesSync.metricsFile must end in `.prom`", '{ routinesSync.metricsFile = lib.mkForce "/Users/bryan/metrics/routines.txt"; }'),
+            ("routinesSync.sourceDir must be a normalized absolute path", '{ routinesSync.sourceDir = lib.mkForce "relative/Documents"; }'),
+            ("routinesSync.sourceDir must be a normalized absolute path", '{ routinesSync.sourceDir = lib.mkForce "/Users/bryan/a;rm/Documents"; }'),
+            ("routinesSync.sourceDir must be a normalized absolute path", '{ routinesSync.sourceDir = lib.mkForce "/Users/bryan/a\\nb"; }'),
+            ("routinesSync.sourceDir must be a normalized absolute path", '{ routinesSync.sourceDir = lib.mkForce "/Users/bryan/ lead"; }'),
+            ("routinesSync.sourceDir and vaultDir must not contain each other", '{ routinesSync.sourceDir = lib.mkForce "/Users/bryan/second-brain/routines"; }'),
+            ("routinesSync.sourceDir and vaultDir must not contain each other", '{ routinesSync.vaultDir = lib.mkForce "/Users/bryan/Library"; routinesSync.sourceDir = lib.mkForce "/Users/bryan/Library/x"; }'),
+        ]
+        accepted, *results = failures("{ }", *(settings for _, settings in cases))
+        self.assertEqual([], accepted)
+        for (expected, settings), failed in zip(cases, results):
+            with self.subTest(settings=settings):
+                self.assertTrue(any(expected in m for m in failed), failed)
 
 
 if __name__ == "__main__":

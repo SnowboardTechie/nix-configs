@@ -148,7 +148,7 @@
       # address), so one covers every address a listener binds.
       nodeListens = cfg.modelProxy.enable || cfg.githubProxy.enable
         || cfg.forgeBroker.enable || cfg.searchProxy.enable
-        || cfg.mailProxy.enable;
+        || cfg.mailProxy.enable || cfg.routinesProxy.enable;
       # Each tinyproxy listener on a gateway needs that one exception.
       # The exception is per binary (socketfilterfw takes a path, never an
       # address), so one covers every tinyproxy listener without coupling it to
@@ -159,13 +159,14 @@
         || cfg.sggSandboxNetwork.enable
         || cfg.secondBrainSandboxNetwork.enable
       );
-      # All four capability host proxy ports, unconditionally reserved against
+      # All five capability host proxy ports, unconditionally reserved against
       # smuggling through unrelated VM networks even while a proxy is disabled.
       capabilityProxyPorts = [
         cfg.searchProxy.port
         cfg.mailProxy.port
         cfg.remindersProxy.port
         cfg.calendarProxy.port
+        cfg.routinesProxy.port
       ];
 
       # Normalized absolute file path with no whitespace, newlines, `.`/`..`
@@ -179,6 +180,19 @@
         && !lib.hasSuffix "/" s
         && segments != [ ]
         && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+-]+" seg != null) segments;
+
+      # The same, but a segment may also hold spaces and `~`: iCloud Drive
+      # containers live under `~/Library/Mobile Documents/iCloud~<bundle id>`.
+      # Safe in launchd ProgramArguments (one array element each), never in a
+      # shell command.
+      isSafeAbsoluteDirWithSpaces = s:
+        let
+          segments = lib.splitString "/" (lib.removePrefix "/" s);
+        in
+        lib.hasPrefix "/" s
+        && !lib.hasSuffix "/" s
+        && segments != [ ]
+        && lib.all (seg: seg != "" && seg != "." && seg != ".." && builtins.match "[A-Za-z0-9._+~-]([A-Za-z0-9._+~ -]*[A-Za-z0-9._+~-])?" seg != null) segments;
 
       # Canonical dotted-quad only (octets 0-255, no leading zeros, whitespace
       # or newline), so a value can never widen or add a tinyproxy directive.
@@ -425,6 +439,7 @@
         cfg.sggSandboxNetwork.replayProxy.port
         cfg.searchProxy.port
         cfg.remindersProxy.port
+        cfg.routinesProxy.port
       ] ++ pagePorts
         ++ lib.optional (!cfg.sggServiceNetwork.mailProxy) cfg.mailProxy.port
         ++ lib.optional (!cfg.sggServiceNetwork.calendarProxy) cfg.calendarProxy.port;
@@ -471,15 +486,16 @@
       # Second-brain's service network, a sixth anchor: its service VM reaches
       # the model proxy, the Forgejo proxy, the SSH port forwarders for its
       # sandbox VM and whichever capability host proxies are enabled on it
-      # (Search, Mail, Reminders, Calendar) on its gateway, and nothing else.
-      # Never a sandbox proxy, replay proxy or GitHub proxy.
+      # (Search, Mail, Reminders, Calendar, Routines) on its gateway, and
+      # nothing else. Never a sandbox proxy, replay proxy or GitHub proxy.
       secondBrainServicePfAnchor = "com.apple/105.pi-durable-second-brain-service";
       secondBrainServicePorts = [ cfg.modelProxy.port cfg.forgeBroker.port ]
         ++ cfg.secondBrainServiceNetwork.portForwarderPorts
         ++ lib.optional cfg.secondBrainServiceNetwork.searchProxy cfg.searchProxy.port
         ++ lib.optional cfg.secondBrainServiceNetwork.mailProxy cfg.mailProxy.port
         ++ lib.optional cfg.secondBrainServiceNetwork.remindersProxy cfg.remindersProxy.port
-        ++ lib.optional cfg.secondBrainServiceNetwork.calendarProxy cfg.calendarProxy.port;
+        ++ lib.optional cfg.secondBrainServiceNetwork.calendarProxy cfg.calendarProxy.port
+        ++ lib.optional cfg.secondBrainServiceNetwork.routinesProxy cfg.routinesProxy.port;
       secondBrainServiceNever = [
         cfg.proxy.port
         cfg.replayProxy.port
@@ -496,7 +512,8 @@
         ++ lib.optional (!cfg.secondBrainServiceNetwork.searchProxy) cfg.searchProxy.port
         ++ lib.optional (!cfg.secondBrainServiceNetwork.mailProxy) cfg.mailProxy.port
         ++ lib.optional (!cfg.secondBrainServiceNetwork.remindersProxy) cfg.remindersProxy.port
-        ++ lib.optional (!cfg.secondBrainServiceNetwork.calendarProxy) cfg.calendarProxy.port;
+        ++ lib.optional (!cfg.secondBrainServiceNetwork.calendarProxy) cfg.calendarProxy.port
+        ++ lib.optional (!cfg.secondBrainServiceNetwork.routinesProxy) cfg.routinesProxy.port;
       secondBrainServicePfRules = pkgs.writeText "pi-durable-second-brain-service.pf" (confinement {
         title = "Pi Durable second-brain service network isolation";
         clients = cfg.secondBrainServiceNetwork.allowedClients;
@@ -521,6 +538,7 @@
         cfg.mailProxy.port
         cfg.remindersProxy.port
         cfg.calendarProxy.port
+        cfg.routinesProxy.port
       ] ++ pagePorts
         ++ cfg.secondBrainServiceNetwork.portForwarderPorts;
       secondBrainSandboxPfRules = pkgs.writeText "pi-durable-second-brain-sandbox.pf" (confinement {
@@ -584,12 +602,14 @@
         lib.optional (name != "searchProxy" && cfg.searchProxy.enable) cfg.searchProxy.port
         ++ lib.optional (name != "mailProxy" && cfg.mailProxy.enable) cfg.mailProxy.port
         ++ lib.optional (name != "remindersProxy" && cfg.remindersProxy.enable) cfg.remindersProxy.port
-        ++ lib.optional (name != "calendarProxy" && cfg.calendarProxy.enable) cfg.calendarProxy.port;
+        ++ lib.optional (name != "calendarProxy" && cfg.calendarProxy.enable) cfg.calendarProxy.port
+        ++ lib.optional (name != "routinesProxy" && cfg.routinesProxy.enable) cfg.routinesProxy.port;
       otherCapabilityConfigFiles = name:
         lib.optional (name != "searchProxy" && cfg.searchProxy.enable) cfg.searchProxy.configFile
         ++ lib.optional (name != "mailProxy" && cfg.mailProxy.enable) cfg.mailProxy.configFile
         ++ lib.optional (name != "remindersProxy" && cfg.remindersProxy.enable) cfg.remindersProxy.configFile
-        ++ lib.optional (name != "calendarProxy" && cfg.calendarProxy.enable) cfg.calendarProxy.configFile;
+        ++ lib.optional (name != "calendarProxy" && cfg.calendarProxy.enable) cfg.calendarProxy.configFile
+        ++ lib.optional (name != "routinesProxy" && cfg.routinesProxy.enable) cfg.routinesProxy.configFile;
 
       # Every active internal VM network's addresses, for cross-network
       # uniqueness assertions.
@@ -749,6 +769,33 @@
           annotations = {
             summary = "No successful SGG Agent Tabs reconcile in over 15 minutes";
             description = "The last successful SGG Agent Tabs reconcile is {{ $value | humanizeDuration }} old (scheduled every ${toString cfg.sggAgentTabs.intervalSeconds} s). Check the agent is loaded and running with `launchctl print gui/$(id -u)/org.nixos.pi-durable-sgg-agent-tabs`, then look at /tmp/pi-durable-sgg-agent-tabs.error.log and run `sgg-agent-tabs doctor`.";
+          };
+        }
+      ];
+
+      # Routine Runner's vault sync: a pass every intervalSeconds, so a
+      # failure or a stall shows within the hour.
+      routinesSyncRunbook = "Look at /tmp/pi-durable-routines-sync.error.log, then run `node ~/.local/share/pi-durable/sgg-deployment/dist/workspaces/proxies/src/routines-sync-main.js sync` with the agent's arguments (`launchctl print gui/$(id -u)/org.nixos.pi-durable-routines-sync`) by hand.";
+      routinesSyncRules = [
+        {
+          alert = "RoutinesSyncFailed";
+          expr = "routines_sync_success == 0";
+          "for" = "30m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "Routine Runner's vault sync is failing";
+            description = "For 30 minutes the Routines sync has failed, so ~/second-brain/routines/ no longer matches Routine Runner's iCloud Drive container. ${routinesSyncRunbook}";
+          };
+        }
+        {
+          alert = "RoutinesSyncOverdue";
+          # Three missed passes.
+          expr = "time() - routines_sync_last_run_timestamp_seconds > ${toString (3 * cfg.routinesSync.intervalSeconds)}";
+          "for" = "15m";
+          labels = { severity = "warning"; };
+          annotations = {
+            summary = "No Routine Runner vault sync pass in over ${toString (3 * cfg.routinesSync.intervalSeconds)} s";
+            description = "The last Routines sync pass is {{ $value | humanizeDuration }} old (scheduled every ${toString cfg.routinesSync.intervalSeconds} s). ${routinesSyncRunbook}";
           };
         }
       ];
@@ -1283,6 +1330,75 @@
           };
         };
 
+        routinesProxy = {
+          enable = lib.mkEnableOption ''
+            the Routines proxy (durable-pi-workspace vault
+            2026-12-20-routine-runner-app-and-second-brain-sync-plan.md): the
+            host MCP capability proxy in front of Routine Runner's iCloud Drive
+            container (list, read and edit routines, list runs). Service VMs
+            reach it on their service network's gateway with a workspace
+            service grant; no secret of its own. It binds every gateway listed
+            in `configFile` at `port`; pf decides which service network reaches
+            it. Runs on Nix's Node (sharing its application firewall
+            exception). Exits 1 until `configFile` exists'';
+          port = lib.mkOption {
+            type = lib.types.port;
+            default = 8905;
+            description = ''
+              Port the Routines proxy listens on at each configured service
+              network gateway. Must equal `listen.port` in `configFile` (its
+              default, 8905).
+            '';
+          };
+          configFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.config/pi-durable/routines-proxy.json";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.config/pi-durable/routines-proxy.json"'';
+            description = ''
+              Absolute normalized path to the Routines proxy's JSON
+              configuration file (passed to `routines-main.js serve --config`).
+            '';
+          };
+        };
+
+        routinesSync = {
+          enable = lib.mkEnableOption ''
+            the Routines vault sync (`org.nixos.pi-durable-routines-sync`): every
+            intervalSeconds it projects Routine Runner's iCloud Drive container
+            (`sourceDir`) one way into `<vaultDir>/routines/`, commits only that
+            directory with a signed commit and pushes it'';
+          intervalSeconds = lib.mkOption {
+            type = lib.types.int;
+            default = 900;
+            description = "Launchd StartInterval (seconds) between sync passes; at least 60.";
+          };
+          sourceDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/Library/Mobile Documents/iCloud~com~snowboardtechie~routine-runner/Documents";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/Library/Mobile Documents/iCloud~com~snowboardtechie~routine-runner/Documents"'';
+            description = ''
+              Routine Runner's iCloud Drive container `Documents` directory
+              (`--source`). May hold spaces and `~`; never a shell metacharacter.
+            '';
+          };
+          vaultDir = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/second-brain";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/second-brain"'';
+            description = "The vault checkout the projection writes `routines/` into and commits (`--vault`).";
+          };
+          metricsFile = lib.mkOption {
+            type = lib.types.str;
+            default = "${home}/.local/state/supernote-private-cloud/metrics/routines-sync.prom";
+            defaultText = lib.literalExpression ''"/Users/''${config.system.primaryUser}/.local/state/supernote-private-cloud/metrics/routines-sync.prom"'';
+            description = ''
+              Prometheus textfile the sync writes `routines_sync_*` into
+              (`--metrics-file`); its directory joins node_exporter's textfile
+              collector.
+            '';
+          };
+        };
+
         planning = {
           network = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
@@ -1631,11 +1747,11 @@
             pf anchor (`com.apple/105.pi-durable-second-brain-service`) that
             passes its clients to the model proxy, the Forgejo proxy,
             `portForwarderPorts` and whichever capability host proxies
-            (`searchProxy`, `mailProxy`, `remindersProxy`, `calendarProxy`) are
-            enabled on it, and refuses them everything else. Never a sandbox
-            proxy, replay proxy or GitHub proxy. Requires `enable`,
-            `modelProxy` and `forgeBroker`; each host proxy binds this gateway
-            only once its config's `listen` names it'';
+            (`searchProxy`, `mailProxy`, `remindersProxy`, `calendarProxy`,
+            `routinesProxy`) are enabled on it, and refuses them everything
+            else. Never a sandbox proxy, replay proxy or GitHub proxy.
+            Requires `enable`, `modelProxy` and `forgeBroker`; each host proxy
+            binds this gateway only once its config's `listen` names it'';
           network = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
@@ -1703,6 +1819,10 @@
           calendarProxy = lib.mkEnableOption ''
             second-brain's service network pass to the Calendar proxy
             (`calendarProxy.port`). Requires `calendarProxy.enable` and
+            `secondBrainServiceNetwork.enable`'';
+          routinesProxy = lib.mkEnableOption ''
+            second-brain's service network pass to the Routines proxy
+            (`routinesProxy.port`). Requires `routinesProxy.enable` and
             `secondBrainServiceNetwork.enable`'';
         };
 
@@ -2468,6 +2588,48 @@
           '';
         })
 
+        # The Routines proxy (durable-pi-workspace vault
+        # 2026-12-20-routine-runner-app-and-second-brain-sync-plan.md): on the
+        # proxies' Nix Node (sharing its one application firewall exception),
+        # binding every service network gateway named in its config file. It
+        # reads and writes Routine Runner's iCloud Drive container itself; HOME
+        # only, no secret.
+        (lib.mkIf cfg.routinesProxy.enable {
+          assertions = [
+            {
+              assertion = cfg.enable;
+              message = "services.pi-durable.routinesProxy requires services.pi-durable.enable";
+            }
+            {
+              assertion = isSafeAbsolutePath cfg.routinesProxy.configFile;
+              message = "services.pi-durable.routinesProxy.configFile must be a normalized absolute path without whitespace, newlines or shell metacharacters";
+            }
+            {
+              assertion = !lib.elem cfg.routinesProxy.configFile (otherCapabilityConfigFiles "routinesProxy");
+              message = "services.pi-durable.routinesProxy.configFile must differ from the other capability host proxies' configFile paths";
+            }
+            {
+              assertion = !lib.elem cfg.routinesProxy.port (nonCapabilityReservedPorts ++ otherCapabilityProxyPorts "routinesProxy");
+              message = "services.pi-durable.routinesProxy.port must differ from every other host proxy's, page's, sandbox proxy's and port forwarder's port";
+            }
+          ];
+
+          launchd.user.agents.pi-durable-routines-proxy.serviceConfig = {
+            ProgramArguments = [
+              node
+              "${checkout}/dist/workspaces/proxies/src/routines-main.js"
+              "serve"
+              "--config"
+              cfg.routinesProxy.configFile
+            ];
+            EnvironmentVariables.HOME = home;
+            RunAtLoad = true;
+            KeepAlive = true;
+            StandardOutPath = "/tmp/pi-durable-routines-proxy.log";
+            StandardErrorPath = "/tmp/pi-durable-routines-proxy.error.log";
+          };
+        })
+
         # The host side of planning on VMs: the planning network's pf anchor,
         # the content probe and the Serve route to the VM supervisor's port
         # forwarder for its page. The VM supervisor starts the service VM;
@@ -2506,7 +2668,7 @@
               {
                 assertion = !lib.any (port: lib.elem port (planningBrokerPorts ++ capabilityProxyPorts ++ [ cfg.githubProxy.serviceListener.port cfg.githubProxy.readListener.port ] ++ pagePorts)) cfg.planning.workspaceRelayPorts
                   && lib.allUnique cfg.planning.workspaceRelayPorts;
-                message = "services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway (forgeBroker.port and each other), capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), GitHub service/read listener ports and page ports";
+                message = "services.pi-durable.planning.workspaceRelayPorts must differ from the ports already passed on the planning gateway (forgeBroker.port and each other), capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy, routinesProxy), GitHub service/read listener ports and page ports";
               }
               {
                 assertion = cfg.planning.tailscaleHttpsPort == null || config.services.tailscale.enable;
@@ -2585,7 +2747,7 @@
               # Its port is the anchor's only pass besides the Forgejo proxy's,
               # so it must never be one this network must not reach.
               assertion = !lib.elem cfg.planningSandbox.sandboxProxy.port planningSandboxNever;
-              message = "services.pi-durable.planningSandbox.sandboxProxy.port must differ from forgeBroker.port, modelProxy.port, githubProxy.*, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), page ports and planning.workspaceRelayPorts: the network reaches its sandbox proxy and the Forgejo proxy, and never the model proxy, capability proxies, GitHub proxy, pages or a port forwarder";
+              message = "services.pi-durable.planningSandbox.sandboxProxy.port must differ from forgeBroker.port, modelProxy.port, githubProxy.*, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy, routinesProxy), page ports and planning.workspaceRelayPorts: the network reaches its sandbox proxy and the Forgejo proxy, and never the model proxy, capability proxies, GitHub proxy, pages or a port forwarder";
             }
           ];
 
@@ -2645,7 +2807,7 @@
               # disabled Mail/Calendar, or a page port), is a mistake.
               assertion = lib.allUnique sggServicePorts
                 && !lib.any (port: lib.elem port sggServiceNever) sggServicePorts;
-              message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once (plus mailProxy.port and calendarProxy.port when enabled on it), and never a sandbox proxy's, the push route's (githubProxy.port), the read listener's, a replay proxy's, page ports, searchProxy.port, remindersProxy.port or disabled mailProxy.port/calendarProxy.port";
+              message = "services.pi-durable.sggServiceNetwork passes modelProxy.port, githubProxy.serviceListener.port, forgeBroker.port and portForwarderPorts, each once (plus mailProxy.port and calendarProxy.port when enabled on it), and never a sandbox proxy's, the push route's (githubProxy.port), the read listener's, a replay proxy's, page ports, searchProxy.port, remindersProxy.port, routinesProxy.port or disabled mailProxy.port/calendarProxy.port";
             }
           ];
 
@@ -2710,7 +2872,7 @@
               # network must not reach (the read listener's, capability host
               # proxies' and page ports included).
               assertion = lib.allUnique sggSandboxPorts && !lib.any (port: lib.elem port sggSandboxNever) sggSandboxPorts;
-              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port, forgeBroker.port and githubProxy.port must differ from each other and from modelProxy.port, githubProxy.serviceListener.port, githubProxy.readListener.port, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), page ports and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies, the Forgejo proxy and the GitHub proxy's push listener, and nothing else";
+              message = "services.pi-durable.sggSandboxNetwork.sandboxProxy.port, replayProxy.port, forgeBroker.port and githubProxy.port must differ from each other and from modelProxy.port, githubProxy.serviceListener.port, githubProxy.readListener.port, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy, routinesProxy), page ports and sggServiceNetwork.portForwarderPorts: the network reaches its two proxies, the Forgejo proxy and the GitHub proxy's push listener, and nothing else";
             }
           ];
 
@@ -2847,6 +3009,15 @@
           ];
         })
 
+        (lib.mkIf cfg.secondBrainServiceNetwork.routinesProxy {
+          assertions = [
+            {
+              assertion = cfg.routinesProxy.enable && cfg.secondBrainServiceNetwork.enable;
+              message = "services.pi-durable.secondBrainServiceNetwork.routinesProxy requires services.pi-durable.routinesProxy.enable and secondBrainServiceNetwork.enable: it passes second-brain's service network to the Routines proxy in the second-brain service pf anchor";
+            }
+          ];
+        })
+
         # Second-brain's sandbox network (durable-pi-workspace#480): its
         # sandbox proxy (package registries only) and its pf anchor (`106`).
         # Its anchor VM comes with the others, below.
@@ -2883,7 +3054,7 @@
             {
               assertion = lib.allUnique secondBrainSandboxPorts
                 && !lib.any (port: lib.elem port secondBrainSandboxNever) secondBrainSandboxPorts;
-              message = "services.pi-durable.secondBrainSandboxNetwork.sandboxProxy.port and forgeBroker.port must differ from each other and from modelProxy.port, githubProxy.*, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy), page ports and secondBrainServiceNetwork.portForwarderPorts: the network reaches its sandbox proxy and the Forgejo proxy, and nothing else";
+              message = "services.pi-durable.secondBrainSandboxNetwork.sandboxProxy.port and forgeBroker.port must differ from each other and from modelProxy.port, githubProxy.*, capability host proxy ports (searchProxy, mailProxy, remindersProxy, calendarProxy, routinesProxy), page ports and secondBrainServiceNetwork.portForwarderPorts: the network reaches its sandbox proxy and the Forgejo proxy, and nothing else";
             }
           ];
 
@@ -3377,6 +3548,77 @@
             services.monitoring = {
               nodeExporter.textfileDirectories = [ cfg.sggAgentTabs.metricsDir ];
               extraAlertRules = sggAgentTabsRules;
+            };
+          })
+        ]))
+
+        # Independent of `enable` (the paused host SGG service): Routine
+        # Runner's one-way vault projection, a pass every intervalSeconds on
+        # Nix's Node. PATH carries the system profile's git, Homebrew's gpg
+        # (signed vault commits), /usr/bin's ssh (the push) and brctl
+        # (downloading evicted iCloud Drive files). Nothing secret.
+        (lib.mkIf cfg.routinesSync.enable (lib.mkMerge [
+          {
+            assertions = [
+              {
+                assertion = cfg.routinesSync.intervalSeconds >= 60;
+                message = "services.pi-durable.routinesSync.intervalSeconds must be at least 60 seconds";
+              }
+              {
+                assertion = isSafeAbsoluteDirWithSpaces cfg.routinesSync.sourceDir;
+                message = "services.pi-durable.routinesSync.sourceDir must be a normalized absolute path without newlines or shell metacharacters (spaces and `~` inside a segment are allowed)";
+              }
+              {
+                assertion = lib.all isSafeAbsolutePath [
+                  cfg.routinesSync.vaultDir
+                  cfg.routinesSync.metricsFile
+                ];
+                message = "services.pi-durable.routinesSync.vaultDir and metricsFile must be normalized absolute paths without whitespace, newlines or shell metacharacters";
+              }
+              {
+                assertion = lib.hasSuffix ".prom" cfg.routinesSync.metricsFile;
+                message = "services.pi-durable.routinesSync.metricsFile must end in `.prom`: node_exporter's textfile collector reads only those";
+              }
+              {
+                assertion = !lib.hasPrefix "${cfg.routinesSync.vaultDir}/" cfg.routinesSync.sourceDir
+                  && !lib.hasPrefix "${cfg.routinesSync.sourceDir}/" cfg.routinesSync.vaultDir
+                  && cfg.routinesSync.sourceDir != cfg.routinesSync.vaultDir;
+                message = "services.pi-durable.routinesSync.sourceDir and vaultDir must not contain each other: the projection reads one and commits the other";
+              }
+            ];
+
+            launchd.user.agents.pi-durable-routines-sync.serviceConfig = {
+              ProgramArguments = [
+                node
+                "${checkout}/dist/workspaces/proxies/src/routines-sync-main.js"
+                "sync"
+                "--source"
+                cfg.routinesSync.sourceDir
+                "--vault"
+                cfg.routinesSync.vaultDir
+                "--commit"
+                "--metrics-file"
+                cfg.routinesSync.metricsFile
+              ];
+              EnvironmentVariables = {
+                HOME = home;
+                PATH = "${config.homebrew.prefix}/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+              };
+              StartInterval = cfg.routinesSync.intervalSeconds;
+              RunAtLoad = true;
+              ProcessType = "Background";
+              LowPriorityIO = true;
+              Nice = 10;
+              ExitTimeOut = 120;
+              StandardOutPath = "/tmp/pi-durable-routines-sync.log";
+              StandardErrorPath = "/tmp/pi-durable-routines-sync.error.log";
+            };
+          }
+
+          (lib.optionalAttrs (options.services ? monitoring) {
+            services.monitoring = {
+              nodeExporter.textfileDirectories = [ (dirOf cfg.routinesSync.metricsFile) ];
+              extraAlertRules = routinesSyncRules;
             };
           })
         ]))
