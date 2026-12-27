@@ -167,11 +167,11 @@
               message = "services.snowboardtechie-said-sync.username must be an X username: 1 to 15 letters, digits or underscores, without the @";
             }
             {
-              assertion = builtins.match "[^@:/[:space:]]+@[^:/[:space:]]+:/[^[:space:]]*said\\.json" cfg.deployDest != null;
+              assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*:/([A-Za-z0-9._/+-]*/)?said\\.json" cfg.deployDest != null;
               message = "services.snowboardtechie-said-sync.deployDest must be user@host:/absolute/path ending in said.json, without whitespace";
             }
             {
-              assertion = lib.any (prefix: lib.hasPrefix prefix cfg.ollamaUrl) [ "http://127.0.0.1:" "http://localhost:" "https://" ];
+              assertion = builtins.match "http://(127\\.0\\.0\\.1|localhost):[0-9]+|https://[^/@[:space:]]+" cfg.ollamaUrl != null;
               message = "services.snowboardtechie-said-sync.ollamaUrl must be http://127.0.0.1:<port>, http://localhost:<port> or an https:// URL";
             }
           ];

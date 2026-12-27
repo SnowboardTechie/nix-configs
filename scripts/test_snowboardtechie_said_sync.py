@@ -206,11 +206,14 @@ class Refusals(unittest.TestCase):
     def test_deploy_dest(self):
         for value in ("snowboardtechie.com:/www/said.json", "agent@host:www/said.json", "agent@host:/www/index.html",
                       "agent@host:/www/saidXjson", "agent@host:/w w/said.json", "agent@host:/www/said.json.bak",
-                      "/www/said.json"):
+                      "/www/said.json", "agent@host:/www/$(id)/said.json", "-oProxyCommand=id@host:/www/said.json",
+                      "agent@host:/www/not_said.json"):
             self.check("deployDest", json.dumps(value), "deployDest must be")
 
     def test_ollama_url(self):
-        for value in ("http://192.168.1.3:11434", "http://127.0.0.1.example.com:80", "127.0.0.1:11434"):
+        for value in ("http://192.168.1.3:11434", "http://127.0.0.1.example.com:80", "127.0.0.1:11434",
+                      "http://127.0.0.1:11434@evil.example.com", "http://127.0.0.1:", "https://",
+                      "https://ollama.example.com/a b"):
             self.check("ollamaUrl", json.dumps(value), "ollamaUrl must be")
         self.assertEqual([], failures(option("ollamaUrl", '"https://ollama.example.com"')))
 
