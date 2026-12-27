@@ -4,7 +4,8 @@
 # Services: Hermes (with a nightly NAS backup), the bot service's encrypted NAS
 # backup, the voice service, NAS share mounts, ollama, open-webui, monitoring, fseventsd
 # watchdog, scheduled Nix GC, smb-mount, iCloud backup, Artifact Shelf, SGG Rex host,
-# Studio Ops Rex host, Planning Rex host, Manta bridge, Supernote Private Cloud
+# Studio Ops Rex host, Planning Rex host, Manta bridge, Supernote Private Cloud,
+# the snowboardtechie.com quote sync
 # (Dashy and supernote-nas-backup retired, kept imported and disabled for rollback.)
 # (Pi Durable SGG pre-review enabled for commissioning 2026-10-16; now commissioned.)
 # (oMLX imported for an isolated GLM-5.3-Flash trial; disabled until commissioning.)
@@ -52,6 +53,7 @@
       manta-bridge
       supernote-private-cloud
       supernote-nas-backup
+      snowboardtechie-said-sync
       omlx
     ];
 
@@ -525,6 +527,11 @@
       baseUrl = "https://${config.services.monitoring.tailscaleServe.hostName}:8795";
       icloudBackup.enable = true;
     };
+
+    # Hourly sync of Bryan's X posts to snowboardtechie.com/said.json, run from
+    # ~/code/snowboardtechie-site with its own dedicated read-only X Bearer
+    # token (~/.secrets/snowboardtechie-site/x-bearer.env, read at run).
+    services.snowboardtechie-said-sync.enable = true;
 
     # Host-side SGG Meeting Prep scheduled job (durable-pi-workspace#665).
     services.pi-durable.sggPrep.enable = true;
