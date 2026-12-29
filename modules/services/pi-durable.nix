@@ -275,10 +275,12 @@
         || lib.hasSuffix "githubusercontent.com" domain;
       # The application contract's allowlist for SGG's task VMs: the default of
       # the sandbox proxy (`proxy.allowedDomains`) and of SGG's sandbox
-      # network's sandbox proxy. The last three (durable-pi-workspace#174) are
-      # read-only GitHub content hosts: raw files, Actions logs behind `gh run
-      # view --log`, and release downloads. The live sandbox gate re-attests
-      # the list after any change.
+      # network's sandbox proxy. The three GitHub content hosts
+      # (durable-pi-workspace#174) serve raw files, Actions logs behind `gh run
+      # view --log`, and release downloads; `data.ca.gov` serves the read-only
+      # California Grants Portal CKAN API (`datastore_search` / `package_show`)
+      # for `py-cg-california` and `ts-cg-california` reviews. The live sandbox
+      # gate re-attests the list after any change.
       sggAllowedDomains = [
         "github.com"
         "api.github.com"
@@ -290,6 +292,7 @@
         "raw.githubusercontent.com"
         "results-receiver.actions.githubusercontent.com"
         "release-assets.githubusercontent.com"
+        "data.ca.gov"
       ];
 
       # Planning's sandbox proxy (durable-pi-workspace#535): the sandbox
@@ -1758,7 +1761,7 @@
             allowedDomains = lib.mkOption {
               type = lib.types.listOf lib.types.str;
               # Today's allowlist for SGG's task VMs (`proxy.allowedDomains`'
-              # default): the package hosts and the GitHub hosts.
+              # default): the package hosts, the GitHub hosts, and `data.ca.gov`.
               default = sggAllowedDomains;
               description = "Exact lowercase hostnames SGG's sandbox VMs may reach through their sandbox proxy (besides `readHostname`); every other destination is refused.";
             };

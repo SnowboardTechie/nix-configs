@@ -1380,6 +1380,7 @@ SGG_TASK_HOSTS = [
     "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com",
     "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "raw.githubusercontent.com",
     "results-receiver.actions.githubusercontent.com", "release-assets.githubusercontent.com",
+    "data.ca.gov",
 ]
 READ_HOSTNAME = "github-read.sgg.internal"
 # Every other pf anchor the module loads, with its rules file expression.
