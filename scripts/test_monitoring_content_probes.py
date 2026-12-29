@@ -214,9 +214,8 @@ class Wiring(unittest.TestCase):
           let
             flake = builtins.getFlake "path:{REPO}";
             mbp = flake.darwinConfigurations.mbp.extendModules {{ modules = with flake.modules.darwin; [
-              # mbp already imports hermes.
-              dashy artifact-shelf pi-durable ollama open-webui supernote-private-cloud
-              ({{ lib, ... }}: {{
+              hermes dashy artifact-shelf pi-durable ollama open-webui supernote-private-cloud
+              ({{ ... }}: {{
                 services.dashy.enable = true;
                 services.artifact-shelf.enable = true;
                 services.pi-durable.sampler.enable = true;
@@ -224,7 +223,6 @@ class Wiring(unittest.TestCase):
                 services.open-webui.enable = true;
                 services.supernote-private-cloud.enable = true;
                 services.hermes.enable = true;
-                services.hermes.clientOnly = lib.mkForce false;
                 services.hermes.dashboard.enable = true;
               }})
             ]; }};

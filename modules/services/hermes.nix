@@ -1,15 +1,14 @@
-# Hermes Agent client packages and macOS service supervision.
+# Hermes Agent macOS service supervision.
 #
-# The upstream Nix package makes the CLI reproducible on all client hosts, and
-# Desktop on Linux; macOS Desktop comes from Nous's signed Homebrew cask.
-# On macOS, Matrix is intentionally excluded from that package upstream,
-# so Studio server processes use isolated per-user managed venvs while
-# nix-darwin owns their launchd definitions and lifecycle. The Nix package
-# remains the interactive client package, not a server runtime.
+# Studio server processes (currently Traci's hosted headless instance) run from
+# isolated per-user managed venvs while nix-darwin owns their launchd
+# definitions, Tailscale Serve proxy, permissions, and guarded updater. No
+# Nix-built `hermes-agent` CLI package is installed; optional macOS Desktop
+# comes from Nous's signed Homebrew cask when enabled.
 # Desktop remote URL/token state remains in its per-user settings. Do not inject
 # only HERMES_DESKTOP_REMOTE_URL: that env path requires a paired token and
 # bypasses the client's already-saved authentication.
-{ inputs, ... }:
+{ ... }:
 {
   flake.modules.darwin.hermes =
     { config
@@ -20,7 +19,6 @@
     }:
     let
       cfg = config.services.hermes;
-      system = pkgs.stdenv.hostPlatform.system;
       homeDirectory =
         if cfg.homeDirectory != null then cfg.homeDirectory else "/Users/${cfg.user}";
       hermesHome = "${homeDirectory}/.hermes";
@@ -186,7 +184,6 @@
         PATH = lib.concatStringsSep ":" [
           "${headlessRuntimeVenv instance}/bin"
           "${instance.homeDirectory}/.local/bin"
-          "${cfg.package}/bin"
           "/run/current-system/sw/bin"
           "${config.homebrew.prefix}/bin"
           "/usr/bin"
@@ -687,7 +684,6 @@
         PATH = lib.concatStringsSep ":" [
           "${runtimeVenv}/bin"
           "${homeDirectory}/.local/bin"
-          "${cfg.package}/bin"
           "/run/current-system/sw/bin"
           "${config.homebrew.prefix}/bin"
           "/usr/bin"
@@ -699,13 +695,7 @@
     in
     {
       options.services.hermes = {
-        enable = lib.mkEnableOption "Hermes Agent client packages";
-
-        package = lib.mkOption {
-          type = lib.types.package;
-          default = inputs.hermes-agent.packages.${system}.default;
-          description = "Nix-built Hermes CLI package installed for interactive client use.";
-        };
+        enable = lib.mkEnableOption "Hermes Agent macOS service supervision";
 
         user = lib.mkOption {
           type = lib.types.str;
@@ -831,12 +821,7 @@
 
       config = lib.mkIf cfg.enable (lib.mkMerge [
         {
-          environment.systemPackages = [ cfg.package ];
-
-          # On macOS the upstream Nix Desktop package is only a `hermes-desktop`
-          # command (Electron plus a script, no .app), so it can't be opened from
-          # Finder, Spotlight or the Dock. Install Nous's signed Hermes.app from
-          # the official Homebrew cask instead.
+          # Optional macOS Desktop client from Nous's signed Homebrew cask.
           homebrew.casks = lib.optional cfg.desktop.enable "hermes-desktop";
 
           assertions = [
@@ -1190,52 +1175,9 @@
       ]);
     };
 
-  flake.modules.nixos.hermes =
-    { config
-    , lib
-    , pkgs
-    , ...
-    }:
-    let
-      cfg = config.services.hermes;
-      system = pkgs.stdenv.hostPlatform.system;
-      upstreamDesktop = inputs.hermes-agent.packages.${system}.desktop;
-      desktopEntry = pkgs.makeDesktopItem {
-        name = "hermes-desktop";
-        desktopName = "Hermes";
-        comment = "Nous Research Hermes Agent desktop client";
-        exec = "hermes-desktop";
-        icon = ./assets/hermes-icon.png;
-        terminal = false;
-        categories = [
-          "Network"
-          "Utility"
-        ];
-      };
-    in
-    {
-      options.services.hermes = {
-        enable = lib.mkEnableOption "Hermes Agent client packages";
-
-        package = lib.mkOption {
-          type = lib.types.package;
-          default = inputs.hermes-agent.packages.${system}.default;
-          description = "Nix-built Hermes CLI package installed for client use.";
-        };
-
-        desktop.enable = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = "Install the Hermes Desktop client and application launcher.";
-        };
-      };
-
-      config = lib.mkIf cfg.enable {
-        environment.systemPackages = [ cfg.package ]
-          ++ lib.optionals cfg.desktop.enable [
-          upstreamDesktop
-          desktopEntry
-        ];
-      };
-    };
+  # NixOS aspect - not implemented (Hermes runs on Studio only for Traci's
+  # hosted headless instance).
+  flake.modules.nixos.hermes = { ... }: {
+    # TODO: systemd equivalent if a NixOS host ever supervises Hermes.
+  };
 }

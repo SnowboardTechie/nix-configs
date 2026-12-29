@@ -17,7 +17,6 @@
           gaming
           audio
           alvr
-          hermes
         ])
         ++ [ ../../hardware-configs/gnarbox.nix ];
 
@@ -104,11 +103,6 @@
           HandleLidSwitch = "ignore";
           IdleAction = "ignore";
           IdleActionSec = 0;
-        };
-        # Client only: Studio owns the gateway and authenticated remote backend.
-        hermes = {
-          enable = true;
-          desktop.enable = true;
         };
       };
 

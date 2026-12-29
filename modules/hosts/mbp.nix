@@ -20,7 +20,6 @@
       gaming
       # Service modules
       superwhisper
-      hermes
     ];
 
     # === Core System Settings ===
@@ -44,11 +43,6 @@
 
     services.superwhisper.enable = true;
     services.tailscale.enable = true;
-    services.hermes = {
-      enable = true;
-      clientOnly = true;
-      desktop.enable = true;
-    };
 
     # === Host-specific Homebrew Configuration ===
 
