@@ -69,7 +69,10 @@ def realised():
       pkgs.writeText "pi-bots-backup-paths.json" (builtins.toJSON {
         prometheusConfig = prometheusConfig;
         promtool = "${pkgs.prometheus.cli}/bin/promtool";
-        timeout = "${pkgs.coreutils}/bin/timeout";
+        timeout = backup.EnvironmentVariables.TIMEOUT_CMD;
+        mountTimeout = mounts.EnvironmentVariables.TIMEOUT_CMD;
+        backupScript = builtins.head backup.ProgramArguments;
+        mountScript = builtins.head mounts.ProgramArguments;
         age = backup.EnvironmentVariables.AGE;
         ageKeygen = "${pkgs.age}/bin/age-keygen";
         zstd = backup.EnvironmentVariables.ZSTD;
@@ -85,7 +88,8 @@ def rules():
 
 
 def keygen(path):
-    subprocess.run([realised()["ageKeygen"], "-o", str(path)], check=True, capture_output=True)
+    # age 1.4+ defaults to post-quantum age1pq1... keys; pi-bots-backup validates classic x25519 recipients.
+    subprocess.run([realised()["ageKeygen"], "-pq=false", "-o", str(path)], check=True, capture_output=True)
     return re.search(r"public key: (age1\w+)", path.read_text()).group(1)
 
 
@@ -471,6 +475,18 @@ class BackupScript(unittest.TestCase):
         self.assertTrue((outside / "precious").exists())
         self.assertEqual([".partial-20261102T113000Z", "20261101T113000Z", "20261105T113000Z"], b.published())
 
+    def test_state_without_databases_backs_up_cleanly(self):
+        b = Backup(self)
+        b.held.close()
+        for p in list(b.state.rglob("*.db*")) + list(b.state.rglob("*.sqlite3*")):
+            p.unlink()
+        result = b.run()
+        self.assertEqual(0, result.returncode, result.stderr)
+        manifest = json.loads((b.dest / "20261111T113000Z" / "MANIFEST.json").read_text())
+        self.assertEqual(0, manifest["databases"])
+        files = b.decrypt("20261111T113000Z")
+        self.assertIn("state/bots/bob-bot/sync.json", files)
+
     def test_metrics_are_readable_and_promtool_accepts_them(self):
         b = Backup(self)
         self.assertEqual(0, b.run().returncode)
@@ -502,7 +518,7 @@ class MountScript(unittest.TestCase):
         self.mp = self.tmp / "NAS" / "Bryan"
         self.env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TABLE": str(self.table),
                     "CALLS": str(self.calls), "MOUNT_CMD": str(mount_cmd), "MOUNT_SMBFS": str(smbfs),
-                    "MOUNT_DEVICE_CHECK": "0", "TIMEOUT_CMD": realised()["timeout"], "TIMEOUT": "5"}
+                    "MOUNT_DEVICE_CHECK": "0", "TIMEOUT_CMD": realised()["mountTimeout"], "TIMEOUT": "5"}
 
     def run_mount(self, *args, **env):
         args = args or ("//bryan@nas.local/Bryan", str(self.mp))
@@ -572,7 +588,7 @@ class Module(unittest.TestCase):
         agent = studio("backup")
         env = agent["EnvironmentVariables"]
         self.assertEqual("org.nixos.pi-bots-backup", agent["Label"])
-        self.assertEqual([{"Hour": 3, "Minute": 30}],
+        self.assertEqual([{"Hour": 1, "Minute": 30}],
                          [{k: v for k, v in e.items() if v is not None} for e in agent["StartCalendarInterval"]])
         self.assertEqual("/Users/bryan/.local/state/pi-bots", env["STATE_DIR"])
         self.assertEqual("/Users/bryan/.secrets/pi-bots", env["SECRETS_DIR"])
@@ -581,8 +597,12 @@ class Module(unittest.TestCase):
         self.assertRegex(env["AGE_RECIPIENTS"], r"^age1[0-9a-z]{58}$")
         self.assertFalse(env["AGE_IDENTITY"].startswith("/Users/bryan/NAS/"))
         self.assertTrue(env["AGE"].endswith("/bin/age"))
+        self.assertEqual("/usr/bin/timeout", env["TIMEOUT_CMD"])
         self.assertNotIn("AGE-SECRET-KEY", json.dumps(agent))
         self.assertGreater(agent["ExitTimeOut"], int(env["TIMEOUT"]) + 5)
+        backup_script = Path(realised()["backupScript"])
+        self.assertTrue(os.access(backup_script, os.X_OK))
+        self.assertEqual("#!/bin/bash", backup_script.read_text().splitlines()[0])
 
     def test_the_share_is_mounted_where_every_user_of_it_looks(self):
         got = studio("""{
@@ -597,6 +617,10 @@ class Module(unittest.TestCase):
         self.assertTrue(got["mounts"]["RunAtLoad"])
         self.assertEqual(300, got["mounts"]["StartInterval"])
         self.assertIn("/Library/Preferences/SystemConfiguration", got["mounts"]["WatchPaths"])
+        self.assertEqual("/usr/bin/timeout", got["mounts"]["EnvironmentVariables"]["TIMEOUT_CMD"])
+        mount_script = Path(realised()["mountScript"])
+        self.assertTrue(os.access(mount_script, os.X_OK))
+        self.assertEqual("#!/bin/sh", mount_script.read_text().splitlines()[0])
         self.assertEqual({got["hermes"], got["probe"], got["backup"]}, {"/Users/bryan/NAS/Bryan"})
 
     def test_node_exporter_reads_the_backup_metrics(self):
@@ -658,7 +682,7 @@ class Rules(unittest.TestCase):
                     "exp_annotations": {
                         "summary": "No bot service backup in over a day",
                         "description": "The last bot service backup published to the NAS is 1d 3h 30m 0s old "
-                                       "(it runs daily at 3:30)."}}]
+                                       "(it runs daily at 1:30)."}}]
         self.promtool_test([series], "PiBotsBackupOverdue", ("25h", []), ("26h30m", []), ("27h30m", overdue))
 
     def test_no_metrics_at_all_fires_after_a_day(self):

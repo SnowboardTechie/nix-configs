@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Nightly encrypted backup of the bot service's state to the NAS
 # (services.pi-bots-backup).
 #
@@ -192,12 +192,12 @@ while IFS= read -r -d '' f; do
   [ "$(head -c 15 "$f" 2>/dev/null)" = "SQLite format 3" ] && databases+=("${f#"$STATE_DIR"/}")
 done < <(find "$STATE_DIR" -type f ! -name '*-wal' ! -name '*-shm' ! -name '*-journal' -print0)
 db_excludes=()
-for rel in "${databases[@]}"; do db_excludes+=(--exclude "./$rel"); done
-tar -C "$STATE_DIR" -cf - "${excludes[@]}" "${db_excludes[@]}" . | tar -C "$WORK/tree/state" -xf - \
+for rel in ${databases[@]+"${databases[@]}"}; do db_excludes+=(--exclude "./$rel"); done
+tar -C "$STATE_DIR" -cf - "${excludes[@]}" ${db_excludes[@]+"${db_excludes[@]}"} . | tar -C "$WORK/tree/state" -xf - \
   || fail "copying the state directory failed"
 
 stage="copying the SQLite databases"
-for rel in "${databases[@]}"; do
+for rel in ${databases[@]+"${databases[@]}"}; do
   mkdir -p "$WORK/tree/state/$(dirname "$rel")"
   "$SQLITE" "$STATE_DIR/$rel" ".timeout 60000" ".backup '$WORK/tree/state/$rel'" \
     || fail "SQLite online backup of $rel failed"

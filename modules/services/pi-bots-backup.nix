@@ -21,7 +21,9 @@
     let
       cfg = config.services.pi-bots-backup;
       homeDir = "/Users/${config.system.primaryUser}";
-      script = pkgs.writeShellScript "pi-bots-backup"
+      # Keep Apple's /bin/bash shebang rather than wrapping with Nix bash so
+      # macOS TCC's Network Volumes cdhash stays stable across nix flake updates.
+      script = pkgs.writeScript "pi-bots-backup"
         (builtins.readFile ../../scripts/pi-bots-backup.sh);
       logFile = "/tmp/pi-bots-backup.log";
       time = "${toString cfg.hour}:${lib.fixedWidthNumber 2 cfg.minute}";
@@ -173,7 +175,9 @@
               SQLITE = "/usr/bin/sqlite3";
               ZSTD = "${pkgs.zstd}/bin/zstd";
               AGE = "${pkgs.age}/bin/age";
-              TIMEOUT_CMD = "${pkgs.coreutils}/bin/timeout";
+              # Apple-signed /usr/bin/timeout (not nixpkgs coreutils) so flake
+              # updates do not change the binary cdhash TCC pins for NAS access.
+              TIMEOUT_CMD = "/usr/bin/timeout";
               MOUNT_CMD = "/sbin/mount";
             } // lib.optionalAttrs (cfg.ageIdentity != null) {
               AGE_IDENTITY = cfg.ageIdentity;

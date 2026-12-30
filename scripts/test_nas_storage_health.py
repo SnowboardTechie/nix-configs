@@ -60,7 +60,8 @@ def realised():
       pkgs.writeText "nas-storage-health-paths.json" (builtins.toJSON {
         prometheusConfig = prometheusConfig;
         promtool = "${pkgs.prometheus.cli}/bin/promtool";
-        timeout = "${pkgs.coreutils}/bin/timeout";
+        timeout = probe.EnvironmentVariables.TIMEOUT_CMD;
+        script = builtins.head probe.ProgramArguments;
       })
     """))
     return json.loads(Path(out.strip().splitlines()[-1]).read_text())
@@ -310,7 +311,10 @@ class Module(unittest.TestCase):
         self.assertEqual(600, agent["StartInterval"])
         self.assertTrue(agent["RunAtLoad"])
         self.assertGreater(agent["ExitTimeOut"], int(agent["EnvironmentVariables"]["TIMEOUT"]) + 5)
-        self.assertTrue(agent["EnvironmentVariables"]["TIMEOUT_CMD"].endswith("/bin/timeout"))
+        self.assertEqual("/usr/bin/timeout", agent["EnvironmentVariables"]["TIMEOUT_CMD"])
+        script_path = Path(realised()["script"])
+        self.assertTrue(os.access(script_path, os.X_OK))
+        self.assertEqual("#!/bin/sh", script_path.read_text().splitlines()[0])
 
     def test_studio_probes_wherever_the_bot_service_backup_publishes(self):
         args = studio("probe.ProgramArguments",

@@ -180,7 +180,9 @@
               PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
               METRICS_DIR = cfg.metricsDir;
               TIMEOUT = toString cfg.timeout;
-              TIMEOUT_CMD = "${pkgs.coreutils}/bin/timeout";
+              # Apple-signed /usr/bin/timeout (not nixpkgs coreutils) so flake
+              # updates do not change the binary cdhash TCC pins for NAS access.
+              TIMEOUT_CMD = "/usr/bin/timeout";
             };
             ProcessType = "Background";
             # A stop waits out one timed step (timeout + 5 s), so the probe's
