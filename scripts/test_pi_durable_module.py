@@ -3620,6 +3620,25 @@ class PlanningModelProxy(unittest.TestCase):
                 self.assertEqual(1, activation.count(NODE_FIREWALL))
 
 
+def without_repin(activation, agent):
+    """The activation script with `agent` gone from base/homebrew.nix's re-pin list, wherever it stands in it."""
+    return re.sub(rf"^(for brew_agent in.*?) {re.escape(agent)}(?=[ ;])(.*; do)$", r"\1\2", activation, flags=re.M)
+
+
+class WithoutRepin(unittest.TestCase):
+    def test_drops_the_agent_first_in_the_middle_and_last_and_nothing_else(self):
+        for before, after in (
+            ("gone a b", "a b"),
+            ("a gone b", "a b"),
+            ("a b gone", "a b"),
+            ("gone-too a-gone gone", "gone-too a-gone"),
+            ("gone-too a-gone", "gone-too a-gone"),
+        ):
+            with self.subTest(before):
+                script = "echo a gone b\nfor brew_agent in {}; do\n  echo gone\ndone\n"
+                self.assertEqual(script.format(after), without_repin(script.format(before), "gone"))
+
+
 class SamplerHostAgent(unittest.TestCase):
     """`sampler.hostAgent = false` removes the host sampler's agent alone (durable-pi-workspace#443 cut-over)."""
 
@@ -3648,7 +3667,7 @@ class SamplerHostAgent(unittest.TestCase):
         # loses the Homebrew-node agent that is gone.
         extra = "config.system.activationScripts.extraActivation.text"
         self.assertEqual(studio(self.ON, extra), studio(self.OFF, extra))
-        self.assertEqual(on["activation"].replace(" pi-durable-sampler ", " "), off["activation"])
+        self.assertEqual(without_repin(on["activation"], "pi-durable-sampler"), off["activation"])
         self.assertNotIn("pi-durable-sampler", off["activation"])
         self.assertIn("8791 http://127.0.0.1:8791", off["activation"])
         probes = studio(self.OFF, f"config.services.monitoring.blackbox.contentProbes.\"Claude usage\"")
@@ -3717,8 +3736,7 @@ class HostAgent(unittest.TestCase):
         self.assertEqual([a for a in repin(on["activation"]) if a != "pi-durable-sgg"], repin(off["activation"]))
         rules = lambda settings: studio(settings, f"{PF_RULES}")
         self.assertEqual(
-            re.sub(r"^(for brew_agent in .*) pi-durable-sgg( .*; do)$", r"\1\2", on["activation"], flags=re.M)
-            .replace(rules(self.ON), rules(self.OFF)),
+            without_repin(on["activation"], "pi-durable-sgg").replace(rules(self.ON), rules(self.OFF)),
             off["activation"],
         )
         # The host proxies' agents are byte-identical.
