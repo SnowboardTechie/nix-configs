@@ -184,8 +184,9 @@
               message = "services.nas-storage-health.shares: each directory must be a plain path inside (or equal to) its mountPoint.";
             }
             {
-              # The probe's two tries, each up to four timed steps, must end
-              # before the next run starts.
+              # Two tries against a hung share can hit at most three timed-out
+              # steps per try (pre-write rm, write, cleanup rm); allow four so a
+              # stalled run finishes before the next interval starts.
               assertion = 2 * 4 * (cfg.timeout + 5) + 30 < cfg.interval;
               message = "services.nas-storage-health: interval must exceed two tries of the probe (8 × (timeout + 5) + 30 seconds).";
             }

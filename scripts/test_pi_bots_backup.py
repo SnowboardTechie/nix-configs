@@ -718,6 +718,61 @@ exec /usr/bin/sqlite3 "$@"
         self.assertEqual([], list(outside4.iterdir()))
         self.assertEqual([], b4.published())
 
+        # 5. Swap WORK/tree/state/<db-parent> to a symlink right before sqlite3 writes the DB copy.
+        b5 = Backup(self)
+        outside5 = b5.tmp / "outside-db-parent"
+        outside5.mkdir()
+        victim5 = outside5 / "bridge.db"
+        vconn5 = sqlite3.connect(victim5)
+        vconn5.execute("CREATE TABLE precious(v TEXT)")
+        vconn5.execute("INSERT INTO precious VALUES ('keep')")
+        vconn5.commit()
+        vconn5.close()
+        swap_dst_parent = b5.tmp / "swap-dst-parent-sqlite"
+        swap_dst_parent.write_text(f"""#!/bin/sh
+for d in "{b5.staging}"/work-*/tree/state/bots/bob-bot; do
+  if [ -d "$d" ] && [ ! -L "$d" ]; then
+    mv "$d" "{b5.tmp}/bob-bot-orig"
+    ln -s "{outside5}" "$d"
+  fi
+done
+exec /usr/bin/sqlite3 "$@"
+""")
+        swap_dst_parent.chmod(0o755)
+        res5 = b5.run(SQLITE=str(swap_dst_parent))
+        self.assertNotEqual(0, res5.returncode)
+        self.assertEqual([], b5.published())
+        vcheck5 = sqlite3.connect(victim5)
+        self.assertEqual([("keep",)], vcheck5.execute("SELECT v FROM precious").fetchall())
+        vcheck5.close()
+
+        # 6. Plant a symlink at WORK/tree/state/<db> right before sqlite3 writes the DB copy.
+        b6 = Backup(self)
+        outside6 = b6.tmp / "outside-db-file"
+        outside6.mkdir()
+        victim6 = outside6 / "bridge.db"
+        vconn6 = sqlite3.connect(victim6)
+        vconn6.execute("CREATE TABLE precious(v TEXT)")
+        vconn6.execute("INSERT INTO precious VALUES ('keep')")
+        vconn6.commit()
+        vconn6.close()
+        swap_dst_file = b6.tmp / "swap-dst-file-sqlite"
+        swap_dst_file.write_text(f"""#!/bin/sh
+for d in "{b6.staging}"/work-*/tree/state/bots/bob-bot; do
+  if [ -d "$d" ] && [ ! -e "$d/bridge.db" ] && [ ! -L "$d/bridge.db" ]; then
+    ln -s "{victim6}" "$d/bridge.db"
+  fi
+done
+exec /usr/bin/sqlite3 "$@"
+""")
+        swap_dst_file.chmod(0o755)
+        res6 = b6.run(SQLITE=str(swap_dst_file))
+        self.assertNotEqual(0, res6.returncode)
+        self.assertEqual([], b6.published())
+        vcheck6 = sqlite3.connect(victim6)
+        self.assertEqual([("keep",)], vcheck6.execute("SELECT v FROM precious").fetchall())
+        vcheck6.close()
+
     def test_state_without_databases_backs_up_cleanly(self):
         b = Backup(self)
         b.held.close()

@@ -321,6 +321,7 @@ fi
 WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
 [ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
 work_made=1
+WORK_REAL=$(in_local_dir "$WORK" pwd -P) || fail "could not resolve working directory $WORK"
 in_local_dir "$WORK" mkdir -p ./tree/state ./tree/secrets || fail "could not initialize working directory $WORK"
 
 # --- state: plain files, then SQLite databases through the online backup ---
@@ -348,24 +349,17 @@ for rel in ${databases[@]+"${databases[@]}"}; do
   else
     ensure_local_dir "$WORK/tree/state/$db_parent" 700 || fail "unsafe working directory $WORK/tree/state/$db_parent"
   fi
-  [ ! -L "$WORK/tree/state/$rel" ] && [ ! -e "$WORK/tree/state/$rel" ] \
-    || fail "working database path already exists or is a symlink: $WORK/tree/state/$rel"
-  # -init /dev/null disables user-writable ~/.sqliterc; -nofollow and
-  # in_local_dir stop a mid-run symlink swap on STATE_DIR or the DB file.
+  dest_path="$WORK_REAL/tree/state/$rel"
+  dest_sql=${dest_path//\'/\'\'}
+  # -init /dev/null disables user-writable ~/.sqliterc; VACUUM INTO with
+  # -nofollow refuses existing files and symlinks on both source and destination
+  # and writes a single standalone rollback-mode copy directly from WAL sources.
   in_local_dir "$STATE_DIR" "$SQLITE" -init /dev/null -nofollow "./$rel" \
-    ".timeout 60000" ".backup '$WORK/tree/state/$rel'" \
+    ".timeout 60000" "VACUUM INTO '$dest_sql';" \
     || fail "SQLite online backup of $rel failed"
-  # The copy can keep the source's WAL mode, and Apple's SQLite can leave
-  # -wal and -shm files beside it; switch it to rollback mode so the one file
-  # holds everything and opens on its own.
-  in_local_dir "$WORK/tree/state" "$SQLITE" -init /dev/null -nofollow "./$rel" \
-    "PRAGMA journal_mode=DELETE;" >/dev/null \
-    || fail "could not take the copy of $rel out of WAL mode"
   check=$(in_local_dir "$WORK/tree/state" "$SQLITE" -init /dev/null -nofollow "./$rel" \
     "PRAGMA quick_check;" 2>&1 || true)
   [ "$check" = "ok" ] || fail "quick_check on the copy of $rel returned: $(printf '%s' "$check" | head -n 3)"
-  in_local_dir "$WORK/tree/state" test ! -s "./$rel-wal" || fail "the copy of $rel still has a WAL file"
-  in_local_dir "$WORK/tree/state" rm -f "./$rel-wal" "./$rel-shm"
 done
 
 stage="copying the secrets directory"
