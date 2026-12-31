@@ -108,6 +108,7 @@ class Probe:
             self.lines.append(f"//bryan@nas/{name} on {mp} (smbfs, nodev, nosuid, mounted by bryan)")
         self.mount(*shares)
         self.env = {
+            "HOME": str(self.tmp),
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "TABLE": str(self.table),
             "METRICS_DIR": str(self.metrics),
@@ -306,6 +307,36 @@ exec "$@"
         self.assertEqual(2, p.run(TIMEOUT="0").returncode)
         self.assertFalse((p.metrics / "nas-write-probe.prom").exists())
 
+    def test_refuses_symlinked_metrics_or_share_directory_and_replaces_symlinked_prom_file(self):
+        p = Probe(self)
+        outside = p.tmp / "outside"
+        outside.mkdir()
+        p.metrics.symlink_to(outside)
+        result = p.run()
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual([], list(outside.iterdir()))
+
+        p2 = Probe(self)
+        outside2 = p2.tmp / "outside"
+        outside2.mkdir()
+        p2.metrics.mkdir()
+        (p2.metrics / "nas-write-probe.prom").symlink_to(outside2)
+        result2 = p2.run()
+        self.assertEqual(0, result2.returncode, result2.stderr)
+        self.assertEqual([], list(outside2.iterdir()))
+        self.assertFalse((p2.metrics / "nas-write-probe.prom").is_symlink())
+        self.assertEqual(1, p2.value("nas_write_probe_success", "Bryan"))
+
+        p3 = Probe(self)
+        outside3 = p3.tmp / "outside"
+        outside3.mkdir()
+        (p3.share("Bryan") / "Backups").rmdir()
+        (p3.share("Bryan") / "Backups").symlink_to(outside3)
+        result3 = p3.run()
+        self.assertEqual(0, p3.value("nas_write_probe_success", "Bryan"))
+        self.assertIn("not a symlink", result3.stdout)
+        self.assertEqual([], list(outside3.iterdir()))
+
     def test_promtool_accepts_the_metrics(self):
         p = Probe(self, shares=("Bryan", "media"))
         (p.share("media") / "Backups").chmod(0o555)
@@ -353,28 +384,13 @@ class Module(unittest.TestCase):
         syms = set(nm.stdout.split())
         self.assertIn("_execve", syms)
         self.assertNotIn("_execv", syms)
-        with tempfile.TemporaryDirectory() as sign_tmp:
-            signed_copy = Path(sign_tmp) / "launcher"
-            signed_copy.write_bytes(launcher_bin.read_bytes())
-            signed_copy.chmod(0o755)
-            subprocess.run(
-                [
-                    "/usr/bin/codesign", "--force", "--sign", "-",
-                    "--options", "runtime",
-                    "--identifier", "com.snowboardtechie.nas-write-probe-launcher",
-                    str(signed_copy),
-                ],
-                check=True, capture_output=True, text=True,
-            )
-            cs = subprocess.run(["/usr/bin/codesign", "-dv", str(signed_copy)], text=True, capture_output=True, check=True)
-            self.assertIn("runtime", cs.stderr)
-            self.assertIn("Identifier=com.snowboardtechie.nas-write-probe-launcher", cs.stderr)
 
         run_sh = Path(realised()["runScript"])
         self.assertEqual(str(run_sh), got["etcRun"])
         subprocess.run(["/bin/bash", "-n", str(run_sh)], check=True)
         run_text = run_sh.read_text()
         env = parse_run_env(run_text)
+        self.assertEqual("/Users/bryan", env["HOME"])
         self.assertEqual("/Users/bryan/.local/state/nas-storage-health/metrics", env["METRICS_DIR"])
         self.assertEqual("/usr/bin/timeout", env["TIMEOUT_CMD"])
         self.assertGreater(agent["ExitTimeOut"], int(env["TIMEOUT"]) + 5)

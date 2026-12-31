@@ -40,6 +40,7 @@
       runScript = pkgs.writeText "nas-write-probe-run.sh" ''
         set -euo pipefail
         cd /
+        export HOME=${lib.escapeShellArg homeDir}
         export PATH=/usr/bin:/bin:/usr/sbin:/sbin
         export METRICS_DIR=${lib.escapeShellArg cfg.metricsDir}
         export TIMEOUT=${lib.escapeShellArg (toString cfg.timeout)}

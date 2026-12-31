@@ -33,6 +33,7 @@
 #
 # Configuration comes from the environment (the Nix module sets all of it).
 set -euo pipefail
+set -C
 umask 077
 
 STATE_DIR=${STATE_DIR:?STATE_DIR is required}
@@ -57,11 +58,12 @@ STAMP_RE='^[0-9]{8}T[0-9]{6}Z$'
 ARCHIVE=pi-bots-state.tar.zst.age
 METRICS_FILE="$METRICS_DIR/pi-bots-backup.prom"
 LOCK_DIR="$STAGING_DIR/lock"
-WORK="$STAGING_DIR/work-$STAMP"
+WORK=""
 PARTIAL="$DEST_DIR/.partial-$STAMP"
 FINAL="$DEST_DIR/$STAMP"
 stage="starting"
 locked=0
+work_made=0
 published=0
 partial_made=0
 archive_bytes=0
@@ -69,47 +71,138 @@ archive_bytes=0
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { stage="$1"; log "ERROR: $1" >&2; exit 1; }
 run() { "$TIMEOUT_CMD" -k 5 "$TIMEOUT" "$@"; }
+share_test() {
+  local rc=0
+  run /bin/test "$@" || rc=$?
+  case "$rc" in
+    0 | 1) return "$rc" ;;
+    *) fail "checking share path $2 timed out or failed (exit $rc)" ;;
+  esac
+}
+
+# Validate every path segment under HOME (or macOS /var, /tmp when outside HOME)
+# is not a symlink; create missing directory segments when mode is non-empty.
+walk_local_dir() {
+  local target="$1" mode="$2" rel rest seg cur
+  case "$target" in
+    /?*) ;;
+    *) log "ERROR: path must be absolute: $target" >&2; return 1 ;;
+  esac
+  case "$target/" in
+    *'/../'* | *'/./'* | *'//'*) log "ERROR: path must be plain: $target" >&2; return 1 ;;
+  esac
+  cur=""
+  rel=${target#/}
+  if [ -n "${HOME:-}" ] && { [ "$target" = "$HOME" ] || [[ "$target" == "$HOME"/?* ]]; }; then
+    if [ -L "$HOME" ] || [ ! -d "$HOME" ]; then
+      log "ERROR: $HOME must not be a symlink" >&2
+      return 1
+    fi
+    [ "$target" = "$HOME" ] && return 0
+    cur="$HOME"
+    rel=${target#"$HOME"/}
+  else
+    case "$target" in
+      /var/*) cur="/var"; rel=${target#/var/} ;;
+      /tmp/*) cur="/tmp"; rel=${target#/tmp/} ;;
+    esac
+  fi
+  rest=$rel
+  while [ -n "$rest" ]; do
+    seg=${rest%%/*}
+    if [ "$seg" = "$rest" ]; then
+      rest=""
+    else
+      rest=${rest#*/}
+    fi
+    cur="$cur/$seg"
+    if [ -L "$cur" ]; then
+      log "ERROR: $cur must not be a symlink" >&2
+      return 1
+    fi
+    if [ ! -e "$cur" ]; then
+      if [ -z "$mode" ]; then
+        log "ERROR: directory not found at $target" >&2
+        return 1
+      elif [ -z "$rest" ]; then
+        mkdir -m "$mode" "$cur" || return 1
+      else
+        mkdir "$cur" || return 1
+      fi
+    elif [ ! -d "$cur" ]; then
+      log "ERROR: $cur exists and is not a directory" >&2
+      return 1
+    fi
+  done
+  if [ -L "$target" ] || [ ! -d "$target" ]; then
+    log "ERROR: $target must not be a symlink" >&2
+    return 1
+  fi
+}
+
+ensure_local_dir() { walk_local_dir "$1" "$2"; }
+require_local_dir() { walk_local_dir "$1" ""; }
+require_local_file() {
+  local target="$1"
+  require_local_dir "$(dirname "$target")" || return 1
+  if [ -L "$target" ] || [ ! -f "$target" ]; then
+    log "ERROR: $target must be a regular non-symlink file" >&2
+    return 1
+  fi
+}
 
 # The last successful backup's time survives failed runs: read it back from
 # the previous metrics file.
 previous_success() {
-  [ -f "$METRICS_FILE" ] || return 0
+  [ -f "$METRICS_FILE" ] && [ ! -L "$METRICS_FILE" ] || return 0
   sed -n 's/^pi_bots_backup_last_success_timestamp_seconds \([0-9][0-9]*\)$/\1/p' "$METRICS_FILE" | head -n 1
 }
 
 write_metrics() {
-  local success="$1" now last_success
+  local success="$1" now last_success tmp_prom
   now=$(date +%s)
   last_success=$(previous_success)
   [ "$success" = 1 ] && last_success=$now
-  mkdir -p "$METRICS_DIR"
-  chmod 755 "$METRICS_DIR"
-  {
-    echo "# HELP pi_bots_backup_success Whether the last bot service backup run published an archive to the NAS."
-    echo "# TYPE pi_bots_backup_success gauge"
-    echo "pi_bots_backup_success $success"
-    echo "# HELP pi_bots_backup_last_run_timestamp_seconds When the bot service backup last finished, successful or not."
-    echo "# TYPE pi_bots_backup_last_run_timestamp_seconds gauge"
-    echo "pi_bots_backup_last_run_timestamp_seconds $now"
-    if [ -n "$last_success" ]; then
-      echo "# HELP pi_bots_backup_last_success_timestamp_seconds When a bot service backup was last published to the NAS."
-      echo "# TYPE pi_bots_backup_last_success_timestamp_seconds gauge"
-      echo "pi_bots_backup_last_success_timestamp_seconds $last_success"
-    fi
-    if [ "$success" = 1 ]; then
-      echo "# HELP pi_bots_backup_archive_bytes Size of the last published archive."
-      echo "# TYPE pi_bots_backup_archive_bytes gauge"
-      echo "pi_bots_backup_archive_bytes $archive_bytes"
-    fi
-  } > "$METRICS_DIR/.pi-bots-backup.prom.$$"
-  chmod 644 "$METRICS_DIR/.pi-bots-backup.prom.$$"
-  mv -f "$METRICS_DIR/.pi-bots-backup.prom.$$" "$METRICS_FILE"
+  ensure_local_dir "$METRICS_DIR" 755 || return 1
+  tmp_prom="$METRICS_DIR/.pi-bots-backup.prom.$$.$RANDOM"
+  if ! (
+    umask 022
+    {
+      echo "# HELP pi_bots_backup_success Whether the last bot service backup run published an archive to the NAS."
+      echo "# TYPE pi_bots_backup_success gauge"
+      echo "pi_bots_backup_success $success"
+      echo "# HELP pi_bots_backup_last_run_timestamp_seconds When the bot service backup last finished, successful or not."
+      echo "# TYPE pi_bots_backup_last_run_timestamp_seconds gauge"
+      echo "pi_bots_backup_last_run_timestamp_seconds $now"
+      if [ -n "$last_success" ]; then
+        echo "# HELP pi_bots_backup_last_success_timestamp_seconds When a bot service backup was last published to the NAS."
+        echo "# TYPE pi_bots_backup_last_success_timestamp_seconds gauge"
+        echo "pi_bots_backup_last_success_timestamp_seconds $last_success"
+      fi
+      if [ "$success" = 1 ]; then
+        echo "# HELP pi_bots_backup_archive_bytes Size of the last published archive."
+        echo "# TYPE pi_bots_backup_archive_bytes gauge"
+        echo "pi_bots_backup_archive_bytes $archive_bytes"
+      fi
+    } > "$tmp_prom"
+  ); then
+    rm -f "$tmp_prom"
+    return 1
+  fi
+  if [ -d "$METRICS_FILE" ] && [ ! -L "$METRICS_FILE" ]; then
+    rm -f "$tmp_prom"
+    return 1
+  fi
+  if ! mv -fh "$tmp_prom" "$METRICS_FILE"; then
+    rm -f "$tmp_prom"
+    return 1
+  fi
 }
 
 on_exit() {
   local code=$?
   trap - EXIT
-  rm -rf "$WORK"
+  [ "$work_made" -eq 1 ] && [ -n "$WORK" ] && rm -rf "$WORK"
   if [ "$code" -ne 0 ] && [ "$published" -eq 0 ] && [ "$partial_made" -eq 1 ]; then
     run rm -rf "$PARTIAL" 2>/dev/null || true
   fi
@@ -126,28 +219,41 @@ trap 'exit 143' TERM
 trap 'exit 130' HUP INT
 
 # --- lock ------------------------------------------------------------------
-mkdir -p "$STAGING_DIR"
-chmod 700 "$STAGING_DIR"
+ensure_local_dir "$STAGING_DIR" 700 || fail "unsafe staging directory $STAGING_DIR"
+ensure_local_dir "$METRICS_DIR" 755 || fail "unsafe metrics directory $METRICS_DIR"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+  [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
+  holder=""
+  if [ -f "$LOCK_DIR/pid" ] && [ ! -L "$LOCK_DIR/pid" ]; then
+    holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+  fi
   if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
     log "Another backup (pid $holder) is running; skipping."
     exit 0
   fi
   rm -f "$LOCK_DIR/pid"
   rmdir "$LOCK_DIR" 2>/dev/null || fail "could not recover a stale lock at $LOCK_DIR"
+  [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
   mkdir "$LOCK_DIR" || fail "could not take the lock at $LOCK_DIR"
   log "Recovered a stale lock."
 fi
-echo $$ > "$LOCK_DIR/pid"
+[ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
+[ ! -L "$LOCK_DIR/pid" ] || fail "lock pid must not be a symlink: $LOCK_DIR/pid"
+echo $$ > "$LOCK_DIR/pid" || fail "could not write lock pid at $LOCK_DIR/pid"
 locked=1
 # A run killed outright (power loss, SIGKILL) leaves its working directory,
 # which can hold a plaintext copy of the secrets; remove any before going on.
+shopt -s nullglob
 for stale in "$STAGING_DIR"/work-*; do
-  [ -d "$stale" ] && [ ! -L "$stale" ] || continue
-  rm -rf "$stale" || fail "could not remove the stale working directory $stale"
-  log "Removed a stale working directory ${stale##*/}."
+  if [ -L "$stale" ]; then
+    rm -f "$stale" || fail "could not remove symlinked stale working entry $stale"
+    log "Removed symlinked stale working entry ${stale##*/}."
+  elif [ -d "$stale" ]; then
+    rm -rf "$stale" || fail "could not remove the stale working directory $stale"
+    log "Removed a stale working directory ${stale##*/}."
+  fi
 done
+shopt -u nullglob
 
 log "=== bot service backup $STAMP ==="
 
@@ -167,8 +273,11 @@ for r in $AGE_RECIPIENTS; do
   recipients+=(-r "$r")
 done
 [ ${#recipients[@]} -gt 0 ] || fail "AGE_RECIPIENTS is empty"
-[ -d "$STATE_DIR" ] || fail "no state directory at $STATE_DIR"
-[ -d "$SECRETS_DIR" ] || fail "no secrets directory at $SECRETS_DIR"
+require_local_dir "$STATE_DIR" || fail "unsafe or missing state directory at $STATE_DIR"
+require_local_dir "$SECRETS_DIR" || fail "unsafe or missing secrets directory at $SECRETS_DIR"
+if [ -n "$AGE_IDENTITY" ]; then
+  require_local_file "$AGE_IDENTITY" || fail "unsafe or missing age identity at $AGE_IDENTITY"
+fi
 
 stage="checking the share is mounted"
 mount_table=$("$MOUNT_CMD") || fail "could not read the mount table"
@@ -180,6 +289,9 @@ if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
   [ "$mp_dev" != "$parent_dev" ] || fail "$MOUNT_POINT is on the same device as its parent, so it is not a live mount"
 fi
 
+WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
+[ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
+work_made=1
 mkdir -p "$WORK/tree/state" "$WORK/tree/secrets"
 
 # --- state: plain files, then SQLite databases through the online backup ---
@@ -241,18 +353,39 @@ EOF
 
 # --- publish ---------------------------------------------------------------
 stage="writing to the NAS"
+cur="$MOUNT_POINT"
+rel_dest=${DEST_DIR#"$MOUNT_POINT"/}
+IFS='/' read -r -a dest_parts <<<"$rel_dest"
+for seg in "${dest_parts[@]}"; do
+  cur="$cur/$seg"
+  if share_test -L "$cur"; then
+    fail "$cur must not be a symlink"
+  fi
+done
 run mkdir -p "$DEST_DIR" || fail "could not create $DEST_DIR"
+if share_test -L "$DEST_DIR"; then
+  fail "$DEST_DIR must not be a symlink"
+fi
 run mkdir "$PARTIAL" || fail "could not create $PARTIAL"
 partial_made=1
-run cp "$WORK/$ARCHIVE" "$WORK/MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"
+run cp -P "$WORK/$ARCHIVE" "$WORK/MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"
 stage="reading the NAS copy back"
 for f in "$ARCHIVE" MANIFEST.json; do
+  if share_test -L "$PARTIAL/$f"; then
+    fail "NAS copy $PARTIAL/$f must not be a symlink"
+  fi
+  if ! share_test -f "$PARTIAL/$f"; then
+    fail "NAS copy $PARTIAL/$f is not a regular file"
+  fi
   want=$(shasum -a 256 "$WORK/$f" | awk '{print $1}')
   got=$(run shasum -a 256 "$PARTIAL/$f" | awk '{print $1}') || fail "could not read back $f"
   [ "$want" = "$got" ] || fail "checksum mismatch on the NAS copy of $f"
 done
 stage="publishing"
-run mv "$PARTIAL" "$FINAL" || fail "could not rename $PARTIAL to $FINAL"
+if share_test -L "$FINAL" || share_test -e "$FINAL"; then
+  fail "destination snapshot already exists or is a symlink: $FINAL"
+fi
+run mv -h "$PARTIAL" "$FINAL" || fail "could not rename $PARTIAL to $FINAL"
 published=1
 log "Published $FINAL ($files files, ${#databases[@]} databases, $archive_bytes bytes)."
 

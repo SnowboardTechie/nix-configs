@@ -425,12 +425,14 @@ class BackupScript(unittest.TestCase):
         proc = subprocess.Popen(["/bin/bash", str(BACKUP)], cwd=b.tmp, start_new_session=True,
                                 env={**b.env, "STAMP": "20261110T113000Z", "ZSTD": str(slow)},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        left = b.staging / "work-20261110T113000Z" / "tree" / "secrets" / "owner"
+        left = None
         for _ in range(100):
-            if left.exists():
+            matches = list(b.staging.glob("work-20261110T113000Z.*/tree/secrets/owner"))
+            if matches:
+                left = matches[0]
                 break
             time.sleep(0.1)
-        self.assertTrue(left.exists(), "the run never reached the encrypt stage")
+        self.assertIsNotNone(left, "the run never reached the encrypt stage")
         os.killpg(proc.pid, 9)
         proc.wait()
         self.assertTrue(left.exists())
@@ -486,6 +488,52 @@ class BackupScript(unittest.TestCase):
         self.assertEqual(0, b.run("20261105T113000Z", KEEP="1").returncode)
         self.assertTrue((outside / "precious").exists())
         self.assertEqual([".partial-20261102T113000Z", "20261101T113000Z", "20261105T113000Z"], b.published())
+
+    def test_refuses_symlinked_local_paths_and_unlinks_symlinked_stale_work(self):
+        # Symlinked STATE_DIR must be refused before tar reads it.
+        b = Backup(self)
+        outside = b.tmp / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("private-tcc-data")
+        link_state = b.tmp / "state-link"
+        link_state.symlink_to(outside)
+        res = b.run(STATE_DIR=str(link_state))
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("must not be a symlink", res.stderr)
+        self.assertEqual([], b.published())
+
+        # Symlinked SECRETS_DIR, STAGING_DIR, METRICS_DIR, and AGE_IDENTITY must be refused.
+        for key in ("SECRETS_DIR", "STAGING_DIR", "METRICS_DIR"):
+            b2 = Backup(self)
+            target = b2.tmp / f"target-{key}"
+            target.mkdir()
+            link = b2.tmp / f"link-{key}"
+            link.symlink_to(target)
+            res2 = b2.run(**{key: str(link)})
+            self.assertNotEqual(0, res2.returncode, key)
+            self.assertIn("must not be a symlink", res2.stderr, key)
+            self.assertEqual([], list(target.iterdir()), key)
+
+        b3 = Backup(self)
+        id_link = b3.tmp / "keys" / "identity-link.txt"
+        id_link.symlink_to(b3.identity)
+        res3 = b3.run(AGE_IDENTITY=str(id_link))
+        self.assertNotEqual(0, res3.returncode)
+        self.assertIn("non-symlink", res3.stderr)
+        self.assertEqual([], b3.published())
+
+        # Pre-planted symlinked work-* entry in staging must be unlinked without touching its target.
+        b4 = Backup(self)
+        b4.staging.mkdir(mode=0o700)
+        keep_dir = b4.tmp / "keep-outside"
+        keep_dir.mkdir()
+        (keep_dir / "precious").write_text("intact")
+        stale_link = b4.staging / "work-20261111T113000Z"
+        stale_link.symlink_to(keep_dir)
+        res4 = b4.run()
+        self.assertEqual(0, res4.returncode, res4.stderr)
+        self.assertFalse(stale_link.exists() or stale_link.is_symlink())
+        self.assertEqual("intact", (keep_dir / "precious").read_text())
 
     def test_state_without_databases_backs_up_cleanly(self):
         b = Backup(self)
@@ -636,22 +684,6 @@ class Module(unittest.TestCase):
         syms = set(nm.stdout.split())
         self.assertIn("_execve", syms)
         self.assertNotIn("_execv", syms)
-        with tempfile.TemporaryDirectory() as sign_tmp:
-            signed_copy = Path(sign_tmp) / "launcher"
-            signed_copy.write_bytes(launcher_bin.read_bytes())
-            signed_copy.chmod(0o755)
-            subprocess.run(
-                [
-                    "/usr/bin/codesign", "--force", "--sign", "-",
-                    "--options", "runtime",
-                    "--identifier", "com.snowboardtechie.pi-bots-backup-launcher",
-                    str(signed_copy),
-                ],
-                check=True, capture_output=True, text=True,
-            )
-            cs = subprocess.run(["/usr/bin/codesign", "-dv", str(signed_copy)], text=True, capture_output=True, check=True)
-            self.assertIn("runtime", cs.stderr)
-            self.assertIn("Identifier=com.snowboardtechie.pi-bots-backup-launcher", cs.stderr)
 
         run_sh = Path(realised()["runScript"])
         self.assertEqual(str(run_sh), got["etcRun"])

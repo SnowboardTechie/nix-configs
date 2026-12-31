@@ -67,6 +67,8 @@
 
         launchd.user.agents.nas-mounts.serviceConfig = {
           Label = "org.nixos.nas-mounts";
+          # No hardened launcher: nas-mounts only stats the mount point and mounts
+          # on local APFS when unmounted, never triggering TCC Network Volumes.
           ProgramArguments = [ "${script}" ]
             ++ lib.concatLists (lib.mapAttrsToList (_: s: [ s.url s.mountPoint ]) cfg.shares);
           RunAtLoad = true;
@@ -77,8 +79,6 @@
           EnvironmentVariables = {
             PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
             TIMEOUT = toString cfg.timeout;
-            # nas-mounts only stats the mount point and mounts on local APFS
-            # when unmounted, so it never triggers TCC Network Volumes checks.
             TIMEOUT_CMD = "/usr/bin/timeout";
           };
           ProcessType = "Background";

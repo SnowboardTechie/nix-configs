@@ -27,6 +27,7 @@
 #                  device from its parent; tests set 0
 #   NOW            epoch seconds, for tests
 set -u
+set -C
 umask 022
 
 fail_usage() {
@@ -106,12 +107,71 @@ mounted() {
   return 0
 }
 
+# ensure_local_dir TARGET MODE: refuse symlinks on every segment under HOME
+# (or macOS /var, /tmp when outside HOME) and create missing segments.
+ensure_local_dir() {
+  target=$1 mode=$2
+  case $target in
+    /?*) ;;
+    *) echo "nas-write-probe: path must be absolute: $target" >&2; return 1 ;;
+  esac
+  case "$target/" in
+    *'/../'* | *'/./'* | *'//'*) echo "nas-write-probe: path must be plain: $target" >&2; return 1 ;;
+  esac
+  cur=""
+  rel=${target#/}
+  if [ -n "${HOME:-}" ]; then
+    case "$target" in
+      "$HOME")
+        [ ! -L "$HOME" ] && [ -d "$HOME" ] || { echo "nas-write-probe: $HOME must not be a symlink" >&2; return 1; }
+        return 0
+        ;;
+      "$HOME"/*)
+        [ ! -L "$HOME" ] && [ -d "$HOME" ] || { echo "nas-write-probe: $HOME must not be a symlink" >&2; return 1; }
+        cur="$HOME"
+        rel=${target#"$HOME"/}
+        ;;
+    esac
+  fi
+  if [ -z "$cur" ]; then
+    case "$target" in
+      /var/*) cur="/var"; rel=${target#/var/} ;;
+      /tmp/*) cur="/tmp"; rel=${target#/tmp/} ;;
+    esac
+  fi
+  rest=$rel
+  while [ -n "$rest" ]; do
+    seg=${rest%%/*}
+    if [ "$seg" = "$rest" ]; then
+      rest=""
+    else
+      rest=${rest#*/}
+    fi
+    cur="$cur/$seg"
+    if [ -L "$cur" ]; then
+      echo "nas-write-probe: $cur must not be a symlink" >&2
+      return 1
+    fi
+    if [ ! -e "$cur" ]; then
+      if [ -z "$rest" ]; then
+        /bin/mkdir -m "$mode" "$cur" || return 1
+      else
+        /bin/mkdir "$cur" || return 1
+      fi
+    elif [ ! -d "$cur" ]; then
+      echo "nas-write-probe: $cur exists and is not a directory" >&2
+      return 1
+    fi
+  done
+  [ ! -L "$target" ] && [ -d "$target" ] || { echo "nas-write-probe: $target must not be a symlink" >&2; return 1; }
+}
+
 # attempt DIR: write, read back, compare and remove one probe file. On failure
 # prints the failed step on stdout and returns 1.
 attempt() {
   file="$1/.nas-write-probe.$$"
   token="nas-write-probe $(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) $$ $(/usr/bin/od -An -N8 -tx1 /dev/urandom | /usr/bin/tr -d ' \n')"
-  if ! run /bin/sh -c 'printf "%s\n" "$2" > "$1"' probe "$file" "$token" 2>/dev/null; then
+  if ! run /bin/sh -c 'set -C; printf "%s\n" "$2" > "$1"' probe "$file" "$token" 2>/dev/null; then
     run /bin/rm -f "$file" >/dev/null 2>&1
     echo "write"
     return 1
@@ -130,8 +190,9 @@ attempt() {
   return 0
 }
 
-/bin/mkdir -p "$METRICS_DIR" || exit 1
-metrics_tmp=$METRICS_DIR/.nas-write-probe.prom.$$
+ensure_local_dir "$METRICS_DIR" 755 || exit 1
+metrics_tmp="$METRICS_DIR/.nas-write-probe.prom.$$.$(/usr/bin/od -An -N4 -tx1 /dev/urandom | /usr/bin/tr -d ' \n')"
+metrics_file="$METRICS_DIR/nas-write-probe.prom"
 probe_file=
 # A run stopped part-way (launchd unloading it, a logout) removes what it left.
 cleanup() {
@@ -155,6 +216,8 @@ while [ $# -gt 0 ]; do
       is_mounted=1
       if ! run /bin/test -d "$dir" 2>/dev/null; then
         step="find the directory $dir"
+      elif run /bin/test -L "$dir" 2>/dev/null; then
+        step="verify $dir is not a symlink"
       else
         # attempt cleans up after itself; the trap covers a run stopped inside it.
         probe_file="$dir/.nas-write-probe.$$"
@@ -185,6 +248,11 @@ while [ $# -gt 0 ]; do
 done
 
 NOW=${NOW:-$(/bin/date +%s)}
+ensure_local_dir "$METRICS_DIR" 755 || exit 1
+if [ -d "$metrics_file" ] && [ ! -L "$metrics_file" ]; then
+  echo "nas-write-probe: $metrics_file is a directory" >&2
+  exit 1
+fi
 {
   echo "# HELP nas_write_probe_success Whether the last write probe wrote, read back and removed a file on the share."
   echo "# TYPE nas_write_probe_success gauge"
@@ -204,4 +272,4 @@ NOW=${NOW:-$(/bin/date +%s)}
   echo "# HELP nas_write_probe_last_run_timestamp_seconds When the write probe last finished."
   echo "# TYPE nas_write_probe_last_run_timestamp_seconds gauge"
   echo "nas_write_probe_last_run_timestamp_seconds $NOW"
-} >"$metrics_tmp" && /bin/mv -f "$metrics_tmp" "$METRICS_DIR/nas-write-probe.prom"
+} >"$metrics_tmp" && /bin/mv -fh "$metrics_tmp" "$metrics_file"
