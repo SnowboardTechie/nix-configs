@@ -94,8 +94,7 @@ def generated_updater():
 
 class CheckoutTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(
-            prefix="hermes-updater-test-", dir=Path.home() / ".hermes/cache/scratch")
+        self.temporary = tempfile.TemporaryDirectory(prefix="hermes-updater-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "hermes-agent"
         self.root.mkdir()
@@ -640,8 +639,7 @@ class NixUpdaterTests(unittest.TestCase):
         script = generated_updater()
         [backup] = [body for body in re.findall(r"<<'PY'\n(.*?)\nPY", script, re.S)
                     if "from hermes_cli.backup import create_quick_snapshot" in body]
-        with tempfile.TemporaryDirectory(prefix="hermes-backup-test-",
-                                         dir=Path.home() / ".hermes/cache/scratch") as directory:
+        with tempfile.TemporaryDirectory(prefix="hermes-backup-test-") as directory:
             root = Path(directory)
             (root / "hermes_cli").mkdir()
             (root / "hermes_cli/__init__.py").write_text("")
@@ -730,6 +728,20 @@ class NixUpdaterTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class HostIndependenceTests(unittest.TestCase):
+    def test_fixtures_do_not_need_a_hermes_home(self):
+        cases = (
+            CheckoutTests("test_detached_stable_update_preserves_exact_patch"),
+            NixUpdaterTests("test_backup_gate_resolves_adjacent_modules_and_requires_snapshot"),
+        )
+        with tempfile.TemporaryDirectory() as home, mock_patch.object(Path, "home", return_value=Path(home)):
+            for case in cases:
+                with self.subTest(case=case.id()):
+                    result = unittest.TestResult()
+                    case.run(result)
+                    self.assertEqual(result.errors + result.failures, [])
 
 
 if __name__ == "__main__":
