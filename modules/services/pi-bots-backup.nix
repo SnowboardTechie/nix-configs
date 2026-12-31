@@ -21,10 +21,42 @@
     let
       cfg = config.services.pi-bots-backup;
       homeDir = "/Users/${config.system.primaryUser}";
-      # Keep Apple's /bin/bash shebang rather than wrapping with Nix bash so
-      # macOS TCC's Network Volumes cdhash stays stable across nix flake updates.
-      script = pkgs.writeScript "pi-bots-backup"
-        (builtins.readFile ../../scripts/pi-bots-backup.sh);
+      script = ../../scripts/pi-bots-backup.sh;
+      # Dedicated root-owned hardened-runtime launcher: bare Nix binaries rotate
+      # TCC cdhashes on flake updates, while bare Apple /bin/bash gets
+      # promptPolicy=3 (never prompt) on macOS 27 and fails with EPERM.
+      hardenedLauncher = import ./_hardenedLauncher.nix { inherit pkgs lib config; };
+      backupLauncher = hardenedLauncher {
+        name = "pi-bots-backup";
+        runScriptPath = "/etc/pi-bots-backup/run.sh";
+        identifier = "com.snowboardtechie.pi-bots-backup-launcher";
+        agentLabel = "org.nixos.pi-bots-backup";
+        launcherDir = "/usr/local/libexec/pi-bots-backup";
+        warning = "re-grant Network Volumes or Full Disk Access if backups report Operation not permitted.";
+      };
+      launcherPath = backupLauncher.launcherPath;
+      runScript = pkgs.writeText "pi-bots-backup-run.sh" ''
+        set -euo pipefail
+        cd /
+        export HOME=${lib.escapeShellArg homeDir}
+        export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+        export STATE_DIR=${lib.escapeShellArg cfg.stateDir}
+        export SECRETS_DIR=${lib.escapeShellArg cfg.secretsDir}
+        export AGE_RECIPIENTS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.ageRecipients)}
+        export MOUNT_POINT=${lib.escapeShellArg cfg.mountPoint}
+        export DEST_DIR=${lib.escapeShellArg cfg.destDir}
+        export STAGING_DIR=${lib.escapeShellArg cfg.stagingDir}
+        export METRICS_DIR=${lib.escapeShellArg cfg.metricsDir}
+        export KEEP=${lib.escapeShellArg (toString cfg.keep)}
+        export TIMEOUT=${lib.escapeShellArg (toString cfg.timeout)}
+        export SQLITE=/usr/bin/sqlite3
+        export ZSTD=${lib.escapeShellArg "${pkgs.zstd}/bin/zstd"}
+        export AGE=${lib.escapeShellArg "${pkgs.age}/bin/age"}
+        export TIMEOUT_CMD=/usr/bin/timeout
+        export MOUNT_CMD=/sbin/mount
+        ${lib.optionalString (cfg.ageIdentity != null) "export AGE_IDENTITY=${lib.escapeShellArg cfg.ageIdentity}"}
+        exec /bin/bash ${lib.escapeShellArg "${script}"}
+      '';
       logFile = "/tmp/pi-bots-backup.log";
       time = "${toString cfg.hour}:${lib.fixedWidthNumber 2 cfg.minute}";
 
@@ -158,30 +190,8 @@
 
           launchd.user.agents.pi-bots-backup.serviceConfig = {
             Label = "org.nixos.pi-bots-backup";
-            ProgramArguments = [ "${script}" ];
+            ProgramArguments = [ launcherPath ];
             StartCalendarInterval = [{ Hour = cfg.hour; Minute = cfg.minute; }];
-            EnvironmentVariables = {
-              HOME = homeDir;
-              PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-              STATE_DIR = cfg.stateDir;
-              SECRETS_DIR = cfg.secretsDir;
-              AGE_RECIPIENTS = lib.concatStringsSep " " cfg.ageRecipients;
-              MOUNT_POINT = cfg.mountPoint;
-              DEST_DIR = cfg.destDir;
-              STAGING_DIR = cfg.stagingDir;
-              METRICS_DIR = cfg.metricsDir;
-              KEEP = toString cfg.keep;
-              TIMEOUT = toString cfg.timeout;
-              SQLITE = "/usr/bin/sqlite3";
-              ZSTD = "${pkgs.zstd}/bin/zstd";
-              AGE = "${pkgs.age}/bin/age";
-              # Apple-signed /usr/bin/timeout (not nixpkgs coreutils) so flake
-              # updates do not change the binary cdhash TCC pins for NAS access.
-              TIMEOUT_CMD = "/usr/bin/timeout";
-              MOUNT_CMD = "/sbin/mount";
-            } // lib.optionalAttrs (cfg.ageIdentity != null) {
-              AGE_IDENTITY = cfg.ageIdentity;
-            };
             ProcessType = "Background";
             # A stop waits out one timed share step, so the run's trap removes
             # its working directory and unfinished copy before launchd's SIGKILL.
@@ -191,6 +201,10 @@
             StandardOutPath = logFile;
             StandardErrorPath = "/tmp/pi-bots-backup.error.log";
           };
+
+          environment.etc."pi-bots-backup/run.sh".source = runScript;
+
+          system.activationScripts.extraActivation.text = backupLauncher.activation;
         }
 
         # Only hosts that import the monitoring module have these options.

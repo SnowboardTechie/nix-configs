@@ -11,6 +11,7 @@ activated.
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import tempfile
@@ -63,22 +64,33 @@ def refused(extra):
     return result
 
 
+def parse_run_env(text):
+    env = {}
+    for line in text.splitlines():
+        if line.startswith("export ") and "=" in line:
+            key, raw = line.removeprefix("export ").split("=", 1)
+            env[key] = shlex.split(raw)[0]
+    return env
+
+
 @cache
 def realised():
     out = nix("build", "--no-link", "--print-out-paths", "--impure", "--expr", studio_expr("""
       pkgs.writeText "pi-bots-backup-paths.json" (builtins.toJSON {
         prometheusConfig = prometheusConfig;
         promtool = "${pkgs.prometheus.cli}/bin/promtool";
-        timeout = backup.EnvironmentVariables.TIMEOUT_CMD;
+        runScript = config.environment.etc."pi-bots-backup/run.sh".source;
         mountTimeout = mounts.EnvironmentVariables.TIMEOUT_CMD;
-        backupScript = builtins.head backup.ProgramArguments;
         mountScript = builtins.head mounts.ProgramArguments;
-        age = backup.EnvironmentVariables.AGE;
         ageKeygen = "${pkgs.age}/bin/age-keygen";
-        zstd = backup.EnvironmentVariables.ZSTD;
       })
     """))
-    return json.loads(Path(out.strip().splitlines()[-1]).read_text())
+    paths = json.loads(Path(out.strip().splitlines()[-1]).read_text())
+    env = parse_run_env(Path(paths["runScript"]).read_text())
+    paths["timeout"] = env["TIMEOUT_CMD"]
+    paths["age"] = env["AGE"]
+    paths["zstd"] = env["ZSTD"]
+    return paths
 
 
 def rules():
@@ -585,11 +597,68 @@ class MountScript(unittest.TestCase):
 
 class Module(unittest.TestCase):
     def test_studio_backs_up_nightly_to_the_mounted_share(self):
-        agent = studio("backup")
-        env = agent["EnvironmentVariables"]
+        got = studio("""{
+          agent = backup;
+          activation = config.system.activationScripts.extraActivation.text;
+          etcRun = config.environment.etc."pi-bots-backup/run.sh".source;
+        }""")
+        agent = got["agent"]
         self.assertEqual("org.nixos.pi-bots-backup", agent["Label"])
+        self.assertEqual(["/usr/local/libexec/pi-bots-backup/launcher"], agent["ProgramArguments"])
+        self.assertIsNone(agent["EnvironmentVariables"])
         self.assertEqual([{"Hour": 1, "Minute": 30}],
                          [{k: v for k, v in e.items() if v is not None} for e in agent["StartCalendarInterval"]])
+        self.assertEqual("Background", agent["ProcessType"])
+        self.assertTrue(agent["LowPriorityIO"])
+        self.assertEqual(10, agent["Nice"])
+        self.assertNotIn("AGE-SECRET-KEY", json.dumps(agent))
+
+        activation = got["activation"]
+        for expected in (
+            '/usr/bin/install -d -m 0755 -o root -g wheel "/usr/local/libexec/pi-bots-backup"',
+            '/usr/bin/codesign --force --sign - --options runtime --identifier com.snowboardtechie.pi-bots-backup-launcher "/usr/local/libexec/pi-bots-backup/launcher.tmp"',
+            'pi_bots_backup_current_rev=$(/bin/cat "/usr/local/libexec/pi-bots-backup/launcher.rev" 2>/dev/null || true)',
+            '/bin/launchctl bootout "gui/$pi_bots_backup_uid/org.nixos.pi-bots-backup"',
+            "org.nixos.pi-bots-backup.plist",
+        ):
+            self.assertIn(expected, activation)
+
+        ctx_names = studio("builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text)")
+        launcher_drv = next((d for d in ctx_names if "pi-bots-backup-launcher" in d), None)
+        self.assertIsNotNone(launcher_drv)
+        launcher_out = nix("build", "--no-link", "--print-out-paths", f"{launcher_drv}^*")
+        launcher_bin = Path(launcher_out.strip().splitlines()[-1]) / "bin" / "pi-bots-backup-launcher"
+        self.assertTrue(launcher_bin.exists())
+        otool = subprocess.run(["/usr/bin/otool", "-L", str(launcher_bin)], text=True, capture_output=True, check=True)
+        libs = [line.strip().split(" (", 1)[0] for line in otool.stdout.splitlines()[1:] if line.strip()]
+        self.assertEqual(["/usr/lib/libSystem.B.dylib"], libs)
+        nm = subprocess.run(["/usr/bin/nm", "-u", str(launcher_bin)], text=True, capture_output=True, check=True)
+        syms = set(nm.stdout.split())
+        self.assertIn("_execve", syms)
+        self.assertNotIn("_execv", syms)
+        with tempfile.TemporaryDirectory() as sign_tmp:
+            signed_copy = Path(sign_tmp) / "launcher"
+            signed_copy.write_bytes(launcher_bin.read_bytes())
+            signed_copy.chmod(0o755)
+            subprocess.run(
+                [
+                    "/usr/bin/codesign", "--force", "--sign", "-",
+                    "--options", "runtime",
+                    "--identifier", "com.snowboardtechie.pi-bots-backup-launcher",
+                    str(signed_copy),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            cs = subprocess.run(["/usr/bin/codesign", "-dv", str(signed_copy)], text=True, capture_output=True, check=True)
+            self.assertIn("runtime", cs.stderr)
+            self.assertIn("Identifier=com.snowboardtechie.pi-bots-backup-launcher", cs.stderr)
+
+        run_sh = Path(realised()["runScript"])
+        self.assertEqual(str(run_sh), got["etcRun"])
+        subprocess.run(["/bin/bash", "-n", str(run_sh)], check=True)
+        run_text = run_sh.read_text()
+        self.assertNotIn("AGE-SECRET-KEY", run_text)
+        env = parse_run_env(run_text)
         self.assertEqual("/Users/bryan/.local/state/pi-bots", env["STATE_DIR"])
         self.assertEqual("/Users/bryan/.secrets/pi-bots", env["SECRETS_DIR"])
         self.assertEqual("/Users/bryan/NAS/Bryan", env["MOUNT_POINT"])
@@ -597,12 +666,23 @@ class Module(unittest.TestCase):
         self.assertRegex(env["AGE_RECIPIENTS"], r"^age1[0-9a-z]{58}$")
         self.assertFalse(env["AGE_IDENTITY"].startswith("/Users/bryan/NAS/"))
         self.assertTrue(env["AGE"].endswith("/bin/age"))
+        self.assertTrue(env["ZSTD"].endswith("/bin/zstd"))
         self.assertEqual("/usr/bin/timeout", env["TIMEOUT_CMD"])
-        self.assertNotIn("AGE-SECRET-KEY", json.dumps(agent))
         self.assertGreater(agent["ExitTimeOut"], int(env["TIMEOUT"]) + 5)
-        backup_script = Path(realised()["backupScript"])
-        self.assertTrue(os.access(backup_script, os.X_OK))
-        self.assertEqual("#!/bin/bash", backup_script.read_text().splitlines()[0])
+        exec_line = next(l for l in run_text.splitlines() if l.startswith("exec "))
+        exec_argv = shlex.split(exec_line)
+        self.assertEqual(["exec", "/bin/bash"], exec_argv[:2])
+        self.assertEqual(BACKUP.read_text(), Path(exec_argv[2]).read_text())
+
+    def test_disabled_backup_declares_no_agent_run_script_or_launcher(self):
+        got = studio("""{
+          agent = config.launchd.user.agents ? pi-bots-backup;
+          hasEtcRun = config.environment.etc ? "pi-bots-backup/run.sh";
+          activation = config.system.activationScripts.extraActivation.text;
+        }""", "{ services.pi-bots-backup.enable = lib.mkForce false; }")
+        self.assertFalse(got["agent"])
+        self.assertFalse(got["hasEtcRun"])
+        self.assertNotIn("/usr/local/libexec/pi-bots-backup", got["activation"])
 
     def test_the_share_is_mounted_where_every_user_of_it_looks(self):
         got = studio("""{

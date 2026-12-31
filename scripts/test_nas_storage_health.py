@@ -11,6 +11,7 @@ the filesystem's read-only flag stays 0). Nothing is activated.
 """
 import json
 import os
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -60,11 +61,22 @@ def realised():
       pkgs.writeText "nas-storage-health-paths.json" (builtins.toJSON {
         prometheusConfig = prometheusConfig;
         promtool = "${pkgs.prometheus.cli}/bin/promtool";
-        timeout = probe.EnvironmentVariables.TIMEOUT_CMD;
-        script = builtins.head probe.ProgramArguments;
+        runScript = config.environment.etc."nas-write-probe/run.sh".source;
       })
     """))
-    return json.loads(Path(out.strip().splitlines()[-1]).read_text())
+    paths = json.loads(Path(out.strip().splitlines()[-1]).read_text())
+    env = parse_run_env(Path(paths["runScript"]).read_text())
+    paths["timeout"] = env["TIMEOUT_CMD"]
+    return paths
+
+
+def parse_run_env(text):
+    env = {}
+    for line in text.splitlines():
+        if line.startswith("export ") and "=" in line:
+            key, raw = line.removeprefix("export ").split("=", 1)
+            env[key] = shlex.split(raw)[0]
+    return env
 
 
 def rule_file():
@@ -305,21 +317,78 @@ exec "$@"
 
 class Module(unittest.TestCase):
     def test_studio_probes_the_backup_share_every_ten_minutes(self):
-        agent = studio("probe")
+        got = studio("""{
+          agent = probe;
+          activation = config.system.activationScripts.extraActivation.text;
+          etcRun = config.environment.etc."nas-write-probe/run.sh".source;
+        }""")
+        agent = got["agent"]
         self.assertEqual("org.nixos.nas-write-probe", agent["Label"])
-        self.assertEqual(["Bryan", "/Users/bryan/NAS/Bryan", "/Users/bryan/NAS/Bryan/Backups/pi-bots"], agent["ProgramArguments"][1:])
+        self.assertEqual(["/usr/local/libexec/nas-write-probe/launcher"], agent["ProgramArguments"])
+        self.assertIsNone(agent["EnvironmentVariables"])
         self.assertEqual(600, agent["StartInterval"])
         self.assertTrue(agent["RunAtLoad"])
-        self.assertGreater(agent["ExitTimeOut"], int(agent["EnvironmentVariables"]["TIMEOUT"]) + 5)
-        self.assertEqual("/usr/bin/timeout", agent["EnvironmentVariables"]["TIMEOUT_CMD"])
-        script_path = Path(realised()["script"])
-        self.assertTrue(os.access(script_path, os.X_OK))
-        self.assertEqual("#!/bin/sh", script_path.read_text().splitlines()[0])
+        self.assertEqual("Background", agent["ProcessType"])
+
+        activation = got["activation"]
+        for expected in (
+            '/usr/bin/install -d -m 0755 -o root -g wheel "/usr/local/libexec/nas-write-probe"',
+            '/usr/bin/codesign --force --sign - --options runtime --identifier com.snowboardtechie.nas-write-probe-launcher "/usr/local/libexec/nas-write-probe/launcher.tmp"',
+            'nas_write_probe_current_rev=$(/bin/cat "/usr/local/libexec/nas-write-probe/launcher.rev" 2>/dev/null || true)',
+            '/bin/launchctl bootout "gui/$nas_write_probe_uid/org.nixos.nas-write-probe"',
+            "org.nixos.nas-write-probe.plist",
+        ):
+            self.assertIn(expected, activation)
+
+        ctx_names = studio("builtins.attrNames (builtins.getContext config.system.activationScripts.extraActivation.text)")
+        launcher_drv = next((d for d in ctx_names if "nas-write-probe-launcher" in d), None)
+        self.assertIsNotNone(launcher_drv)
+        launcher_out = nix("build", "--no-link", "--print-out-paths", f"{launcher_drv}^*")
+        launcher_bin = Path(launcher_out.strip().splitlines()[-1]) / "bin" / "nas-write-probe-launcher"
+        self.assertTrue(launcher_bin.exists())
+        otool = subprocess.run(["/usr/bin/otool", "-L", str(launcher_bin)], text=True, capture_output=True, check=True)
+        libs = [line.strip().split(" (", 1)[0] for line in otool.stdout.splitlines()[1:] if line.strip()]
+        self.assertEqual(["/usr/lib/libSystem.B.dylib"], libs)
+        nm = subprocess.run(["/usr/bin/nm", "-u", str(launcher_bin)], text=True, capture_output=True, check=True)
+        syms = set(nm.stdout.split())
+        self.assertIn("_execve", syms)
+        self.assertNotIn("_execv", syms)
+        with tempfile.TemporaryDirectory() as sign_tmp:
+            signed_copy = Path(sign_tmp) / "launcher"
+            signed_copy.write_bytes(launcher_bin.read_bytes())
+            signed_copy.chmod(0o755)
+            subprocess.run(
+                [
+                    "/usr/bin/codesign", "--force", "--sign", "-",
+                    "--options", "runtime",
+                    "--identifier", "com.snowboardtechie.nas-write-probe-launcher",
+                    str(signed_copy),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            cs = subprocess.run(["/usr/bin/codesign", "-dv", str(signed_copy)], text=True, capture_output=True, check=True)
+            self.assertIn("runtime", cs.stderr)
+            self.assertIn("Identifier=com.snowboardtechie.nas-write-probe-launcher", cs.stderr)
+
+        run_sh = Path(realised()["runScript"])
+        self.assertEqual(str(run_sh), got["etcRun"])
+        subprocess.run(["/bin/bash", "-n", str(run_sh)], check=True)
+        run_text = run_sh.read_text()
+        env = parse_run_env(run_text)
+        self.assertEqual("/Users/bryan/.local/state/nas-storage-health/metrics", env["METRICS_DIR"])
+        self.assertEqual("/usr/bin/timeout", env["TIMEOUT_CMD"])
+        self.assertGreater(agent["ExitTimeOut"], int(env["TIMEOUT"]) + 5)
+        exec_line = next(l for l in run_text.splitlines() if l.startswith("exec "))
+        exec_argv = shlex.split(exec_line)
+        self.assertEqual(["exec", "/bin/sh"], exec_argv[:2])
+        self.assertEqual(["Bryan", "/Users/bryan/NAS/Bryan", "/Users/bryan/NAS/Bryan/Backups/pi-bots"], exec_argv[3:])
+        self.assertEqual(SCRIPT.read_text(), Path(exec_argv[2]).read_text())
 
     def test_studio_probes_wherever_the_bot_service_backup_publishes(self):
-        args = studio("probe.ProgramArguments",
-                      '{ services.pi-bots-backup.destDir = lib.mkForce "/Users/bryan/NAS/Bryan/Elsewhere"; }')
-        self.assertEqual("/Users/bryan/NAS/Bryan/Elsewhere", args[-1])
+        run_text = studio('builtins.readFile config.environment.etc."nas-write-probe/run.sh".source',
+                          '{ services.pi-bots-backup.destDir = lib.mkForce "/Users/bryan/NAS/Bryan/Elsewhere"; }')
+        exec_line = next(l for l in run_text.splitlines() if l.startswith("exec "))
+        self.assertEqual("/Users/bryan/NAS/Bryan/Elsewhere", shlex.split(exec_line)[-1])
 
     def test_node_exporter_reads_the_probe_metrics(self):
         args = studio("config.launchd.user.agents.node-exporter.serviceConfig.ProgramArguments")
@@ -329,10 +398,14 @@ class Module(unittest.TestCase):
         extra = "{ services.nas-storage-health.shares = lib.mkForce { }; }"
         got = studio("""{
           agent = config.launchd.user.agents ? nas-write-probe;
+          hasEtcRun = config.environment.etc ? "nas-write-probe/run.sh";
+          activation = config.system.activationScripts.extraActivation.text;
           rules = map (r: r.alert) config.services.monitoring.extraAlertRules;
           dirs = config.services.monitoring.nodeExporter.textfileDirectories;
         }""", extra)
         self.assertFalse(got["agent"])
+        self.assertFalse(got["hasEtcRun"])
+        self.assertNotIn("/usr/local/libexec/nas-write-probe", got["activation"])
         self.assertIn("NasBtrfsDeviceErrors", got["rules"])
         self.assertNotIn("NasWriteProbeFailed", got["rules"])
         self.assertFalse(any("nas-storage-health" in d for d in got["dirs"]))

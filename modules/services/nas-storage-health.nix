@@ -22,8 +22,30 @@
     let
       cfg = config.services.nas-storage-health;
       homeDir = "/Users/${config.system.primaryUser}";
-      script = pkgs.writeScript "nas-write-probe"
-        (builtins.readFile ../../scripts/nas-write-probe.sh);
+      script = ../../scripts/nas-write-probe.sh;
+      # Dedicated root-owned hardened-runtime launcher: bare Nix binaries rotate
+      # TCC cdhashes on flake updates, while bare Apple /bin/sh gets
+      # promptPolicy=3 (never prompt) on macOS 27 and fails with EPERM.
+      hardenedLauncher = import ./_hardenedLauncher.nix { inherit pkgs lib config; };
+      probeLauncher = hardenedLauncher {
+        name = "nas-write-probe";
+        runScriptPath = "/etc/nas-write-probe/run.sh";
+        identifier = "com.snowboardtechie.nas-write-probe-launcher";
+        agentLabel = "org.nixos.nas-write-probe";
+        launcherDir = "/usr/local/libexec/nas-write-probe";
+        warning = "re-grant Network Volumes or Full Disk Access if the write probe reports Operation not permitted.";
+      };
+      launcherPath = probeLauncher.launcherPath;
+      shareArgs = lib.concatLists (lib.mapAttrsToList (name: s: [ name s.mountPoint s.directory ]) cfg.shares);
+      runScript = pkgs.writeText "nas-write-probe-run.sh" ''
+        set -euo pipefail
+        cd /
+        export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+        export METRICS_DIR=${lib.escapeShellArg cfg.metricsDir}
+        export TIMEOUT=${lib.escapeShellArg (toString cfg.timeout)}
+        export TIMEOUT_CMD=/usr/bin/timeout
+        exec /bin/sh ${lib.escapeShellArg "${script}"} ${lib.escapeShellArgs shareArgs}
+      '';
       logFile = "/tmp/nas-write-probe.log";
       job = ''job="${cfg.nodeJob}"'';
       probeMinutes = toString ((cfg.interval + 59) / 60);
@@ -172,18 +194,9 @@
         (lib.mkIf (cfg.shares != { }) {
           launchd.user.agents.nas-write-probe.serviceConfig = {
             Label = "org.nixos.nas-write-probe";
-            ProgramArguments = [ "${script}" ]
-              ++ lib.concatLists (lib.mapAttrsToList (name: s: [ name s.mountPoint s.directory ]) cfg.shares);
+            ProgramArguments = [ launcherPath ];
             RunAtLoad = true;
             StartInterval = cfg.interval;
-            EnvironmentVariables = {
-              PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-              METRICS_DIR = cfg.metricsDir;
-              TIMEOUT = toString cfg.timeout;
-              # Apple-signed /usr/bin/timeout (not nixpkgs coreutils) so flake
-              # updates do not change the binary cdhash TCC pins for NAS access.
-              TIMEOUT_CMD = "/usr/bin/timeout";
-            };
             ProcessType = "Background";
             # A stop waits out one timed step (timeout + 5 s), so the probe's
             # trap removes its file before launchd's SIGKILL.
@@ -191,6 +204,10 @@
             StandardOutPath = logFile;
             StandardErrorPath = "/tmp/nas-write-probe.error.log";
           };
+
+          environment.etc."nas-write-probe/run.sh".source = runScript;
+
+          system.activationScripts.extraActivation.text = probeLauncher.activation;
         })
 
         # Only hosts that import the monitoring module have these options.
