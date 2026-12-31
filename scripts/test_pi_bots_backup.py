@@ -590,6 +590,54 @@ class BackupScript(unittest.TestCase):
         self.assertIn("already exists or is a symlink", res9.stderr)
         self.assertEqual([], list(final_outside.iterdir()))
 
+        # Symlinked MOUNT_POINT must be refused without writing to target.
+        b10 = Backup(self)
+        mp_outside = b10.tmp / "mp-outside"
+        mp_outside.mkdir()
+        b10.share.rmdir()
+        b10.share.symlink_to(mp_outside)
+        res10 = b10.run()
+        self.assertNotEqual(0, res10.returncode)
+        self.assertIn("must not be a symlink", res10.stderr)
+        self.assertEqual([], list(mp_outside.iterdir()))
+
+    def test_refuses_publish_when_share_device_changes_mid_run(self):
+        # Simulates the SMB share unmounting during local archiving/encryption
+        # so MOUNT_POINT falls back onto the local parent device before publish.
+        b = Backup(self)
+        fake_bin = b.tmp / "bin"
+        fake_bin.mkdir()
+        calls = b.tmp / "stat-calls"
+        fake_stat = fake_bin / "stat"
+        fake_stat.write_text(f"""#!/bin/sh
+if [ "$1" = "-f" ] && [ "$2" = "%d" ]; then
+  if [ "$3" = "{b.share}" ]; then echo 999; else echo 100; fi
+  exit 0
+fi
+if [ "$1" = "-L" ] && [ "$2" = "-f" ] && [ "$3" = "%d" ]; then
+  echo 1 >> "{calls}"
+  echo 100
+  exit 0
+fi
+exec /usr/bin/stat "$@"
+""")
+        fake_stat.chmod(0o755)
+        res = b.run(MOUNT_DEVICE_CHECK="1", PATH=f"{fake_bin}:{b.env['PATH']}")
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("not on the mounted share", res.stderr)
+        self.assertTrue(calls.exists())
+        self.assertEqual([], b.published())
+
+    def test_sqlite_ignores_user_sqliterc_startup_file(self):
+        b = Backup(self)
+        xdg = b.tmp / "xdg"
+        (xdg / "sqlite3").mkdir(parents=True)
+        marker = b.tmp / "sqliterc-ran"
+        (xdg / "sqlite3" / "sqliterc").write_text(f'.shell /usr/bin/touch "{marker}"\n')
+        res = b.run(XDG_CONFIG_HOME=str(xdg))
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertFalse(marker.exists())
+
     def test_state_without_databases_backs_up_cleanly(self):
         b = Backup(self)
         b.held.close()

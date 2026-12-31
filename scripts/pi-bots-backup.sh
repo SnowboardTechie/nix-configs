@@ -281,6 +281,9 @@ stage="checking the share is mounted"
 mount_table=$("$MOUNT_CMD") || fail "could not read the mount table"
 grep -qF " on $MOUNT_POINT (smbfs," <<<"$mount_table" \
   || fail "$MOUNT_POINT is not mounted (no smbfs entry in the mount table)"
+if share_test -L "$MOUNT_POINT"; then
+  fail "$MOUNT_POINT must not be a symlink"
+fi
 if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
   mp_dev=$(run stat -f %d "$MOUNT_POINT" 2>/dev/null) || fail "cannot stat $MOUNT_POINT"
   parent_dev=$(stat -f %d "$(dirname "$MOUNT_POINT")")
@@ -309,14 +312,16 @@ tar -C "$STATE_DIR" -cf - "${excludes[@]}" ${db_excludes[@]+"${db_excludes[@]}"}
 stage="copying the SQLite databases"
 for rel in ${databases[@]+"${databases[@]}"}; do
   mkdir -p "$WORK/tree/state/$(dirname "$rel")"
-  "$SQLITE" "$STATE_DIR/$rel" ".timeout 60000" ".backup '$WORK/tree/state/$rel'" \
+  # -init /dev/null keeps sqlite3 from reading user-writable ~/.sqliterc
+  # (whose .shell commands would run under the TCC-consented launcher).
+  "$SQLITE" -init /dev/null "$STATE_DIR/$rel" ".timeout 60000" ".backup '$WORK/tree/state/$rel'" \
     || fail "SQLite online backup of $rel failed"
   # The copy can keep the source's WAL mode, and Apple's SQLite can leave
   # -wal and -shm files beside it; switch it to rollback mode so the one file
   # holds everything and opens on its own.
-  "$SQLITE" "$WORK/tree/state/$rel" "PRAGMA journal_mode=DELETE;" >/dev/null \
+  "$SQLITE" -init /dev/null "$WORK/tree/state/$rel" "PRAGMA journal_mode=DELETE;" >/dev/null \
     || fail "could not take the copy of $rel out of WAL mode"
-  check=$("$SQLITE" "$WORK/tree/state/$rel" "PRAGMA quick_check;" 2>&1 || true)
+  check=$("$SQLITE" -init /dev/null "$WORK/tree/state/$rel" "PRAGMA quick_check;" 2>&1 || true)
   [ "$check" = "ok" ] || fail "quick_check on the copy of $rel returned: $(printf '%s' "$check" | head -n 3)"
   [ ! -s "$WORK/tree/state/$rel-wal" ] || fail "the copy of $rel still has a WAL file"
   rm -f "$WORK/tree/state/$rel-wal" "$WORK/tree/state/$rel-shm"
@@ -351,6 +356,10 @@ EOF
 
 # --- publish ---------------------------------------------------------------
 stage="writing to the NAS"
+if share_test -L "$MOUNT_POINT"; then
+  fail "$MOUNT_POINT must not be a symlink"
+fi
+nearest_existing="$MOUNT_POINT"
 cur="$MOUNT_POINT"
 rel_dest=${DEST_DIR#"$MOUNT_POINT"/}
 IFS='/' read -r -a dest_parts <<<"$rel_dest"
@@ -359,10 +368,21 @@ for seg in "${dest_parts[@]}"; do
   if share_test -L "$cur"; then
     fail "$cur must not be a symlink"
   fi
+  if share_test -e "$cur"; then
+    nearest_existing="$cur"
+  fi
 done
+if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
+  [ "$(run stat -L -f %d "$nearest_existing" 2>/dev/null)" = "$mp_dev" ] \
+    || fail "$nearest_existing is not on the mounted share"
+fi
 run mkdir -p "$DEST_DIR" || fail "could not create $DEST_DIR"
 if share_test -L "$DEST_DIR"; then
   fail "$DEST_DIR must not be a symlink"
+fi
+if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
+  [ "$(run stat -L -f %d "$DEST_DIR" 2>/dev/null)" = "$mp_dev" ] \
+    || fail "$DEST_DIR is not on the mounted share"
 fi
 run mkdir "$PARTIAL" || fail "could not create $PARTIAL"
 partial_made=1
