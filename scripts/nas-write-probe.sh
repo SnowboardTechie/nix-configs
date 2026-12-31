@@ -166,11 +166,43 @@ ensure_local_dir() {
   [ ! -L "$target" ] && [ -d "$target" ] || { echo "nas-write-probe: $target must not be a symlink" >&2; return 1; }
 }
 
+# check_share_dir MOUNT_POINT DIR: fail closed unless MOUNT_POINT and every
+# segment down to DIR are confirmed not symlinks. Prints the failed step on
+# stdout and returns 1 on symlink or timeout/error.
+check_share_dir() {
+  cur=$1
+  target=$2
+  rest=""
+  [ "$target" != "$cur" ] && rest=${target#"$cur"/}
+  while :; do
+    run /bin/test -L "$cur" 2>/dev/null
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      printf 'verify %s is not a symlink\n' "$cur"
+      return 1
+    elif [ "$rc" -ne 1 ]; then
+      printf 'check %s on the share\n' "$cur"
+      return 1
+    fi
+    [ -z "$rest" ] && return 0
+    seg=${rest%%/*}
+    if [ "$seg" = "$rest" ]; then
+      rest=""
+    else
+      rest=${rest#*/}
+    fi
+    cur="$cur/$seg"
+  done
+}
+
 # attempt DIR: write, read back, compare and remove one probe file. On failure
 # prints the failed step on stdout and returns 1.
 attempt() {
   file="$1/.nas-write-probe.$$"
   token="nas-write-probe $(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) $$ $(/usr/bin/od -An -N8 -tx1 /dev/urandom | /usr/bin/tr -d ' \n')"
+  # Clear any leftover file from a timed-out first attempt (or a planted
+  # symlink, which rm unlinks without following) before writing with noclobber.
+  run /bin/rm -f "$file" >/dev/null 2>&1
   if ! run /bin/sh -c 'set -C; printf "%s\n" "$2" > "$1"' probe "$file" "$token" 2>/dev/null; then
     run /bin/rm -f "$file" >/dev/null 2>&1
     echo "write"
@@ -214,10 +246,10 @@ while [ $# -gt 0 ]; do
   while :; do
     if mounted "$mount_point"; then
       is_mounted=1
-      if ! run /bin/test -d "$dir" 2>/dev/null; then
+      if ! step=$(check_share_dir "$mount_point" "$dir"); then
+        :
+      elif ! run /bin/test -d "$dir" 2>/dev/null; then
         step="find the directory $dir"
-      elif run /bin/test -L "$dir" 2>/dev/null; then
-        step="verify $dir is not a symlink"
       else
         # attempt cleans up after itself; the trap covers a run stopped inside it.
         probe_file="$dir/.nas-write-probe.$$"

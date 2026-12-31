@@ -489,7 +489,7 @@ class BackupScript(unittest.TestCase):
         self.assertTrue((outside / "precious").exists())
         self.assertEqual([".partial-20261102T113000Z", "20261101T113000Z", "20261105T113000Z"], b.published())
 
-    def test_refuses_symlinked_local_paths_and_unlinks_symlinked_stale_work(self):
+    def test_refuses_symlinked_paths_and_unlinks_symlinked_stale_work(self):
         # Symlinked STATE_DIR must be refused before tar reads it.
         b = Backup(self)
         outside = b.tmp / "outside"
@@ -534,6 +534,61 @@ class BackupScript(unittest.TestCase):
         self.assertEqual(0, res4.returncode, res4.stderr)
         self.assertFalse(stale_link.exists() or stale_link.is_symlink())
         self.assertEqual("intact", (keep_dir / "precious").read_text())
+
+        # Symlinked LOCK_DIR must be refused without touching its target.
+        b5 = Backup(self)
+        b5.staging.mkdir(mode=0o700)
+        lock_target = b5.tmp / "lock-target"
+        lock_target.mkdir()
+        (b5.staging / "lock").symlink_to(lock_target)
+        res5 = b5.run()
+        self.assertNotEqual(0, res5.returncode)
+        self.assertIn("must not be a symlink", res5.stderr)
+        self.assertEqual([], list(lock_target.iterdir()))
+
+        # Symlinked METRICS_FILE pointing to a directory must be replaced atomically without writing into target.
+        b6 = Backup(self)
+        b6.metrics.mkdir()
+        prom_target = b6.tmp / "prom-target"
+        prom_target.mkdir()
+        prom = b6.metrics / "pi-bots-backup.prom"
+        prom.symlink_to(prom_target)
+        res6 = b6.run()
+        self.assertEqual(0, res6.returncode, res6.stderr)
+        self.assertFalse(prom.is_symlink())
+        self.assertTrue(prom.is_file())
+        self.assertEqual([], list(prom_target.iterdir()))
+
+        # Symlinked DEST_DIR intermediate segment (Backups -> outside) and leaf segment (pi-bots -> outside).
+        b7 = Backup(self)
+        nas_outside = b7.tmp / "nas-outside"
+        (nas_outside / "pi-bots").mkdir(parents=True)
+        (b7.share / "Backups").symlink_to(nas_outside)
+        res7 = b7.run()
+        self.assertNotEqual(0, res7.returncode)
+        self.assertIn("must not be a symlink", res7.stderr)
+        self.assertEqual([], list((nas_outside / "pi-bots").iterdir()))
+
+        b8 = Backup(self)
+        leaf_outside = b8.tmp / "leaf-outside"
+        leaf_outside.mkdir()
+        (b8.share / "Backups").mkdir()
+        b8.dest.symlink_to(leaf_outside)
+        res8 = b8.run()
+        self.assertNotEqual(0, res8.returncode)
+        self.assertIn("must not be a symlink", res8.stderr)
+        self.assertEqual([], list(leaf_outside.iterdir()))
+
+        # Symlinked FINAL publish target ($DEST_DIR/$STAMP -> outside) must be refused.
+        b9 = Backup(self)
+        final_outside = b9.tmp / "final-outside"
+        final_outside.mkdir()
+        b9.dest.mkdir(parents=True)
+        (b9.dest / "20261111T113000Z").symlink_to(final_outside)
+        res9 = b9.run("20261111T113000Z")
+        self.assertNotEqual(0, res9.returncode)
+        self.assertIn("already exists or is a symlink", res9.stderr)
+        self.assertEqual([], list(final_outside.iterdir()))
 
     def test_state_without_databases_backs_up_cleanly(self):
         b = Backup(self)

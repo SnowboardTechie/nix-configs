@@ -227,7 +227,7 @@ exec "$@"
     def test_a_share_hanging_on_the_directory_check_fails_instead_of_blocking(self):
         p = Probe(self)
         # Only `test -d` on the share hangs (a stalled server); the real timeout ends it.
-        hang = self.stand_in_timeout(p, "hang-test", f'''if [ "$1" = /bin/test ]; then
+        hang = self.stand_in_timeout(p, "hang-test", f'''if [ "$1" = /bin/test ] && [ "$2" = -d ]; then
   exec {realised()["timeout"]} 1 /bin/sleep 30
 fi
 exec "$@"
@@ -236,6 +236,28 @@ exec "$@"
         self.assertEqual(0, p.value("nas_write_probe_success", "Bryan"))
         self.assertEqual(1, p.value("nas_write_probe_mounted", "Bryan"))
         self.assertIn("find the directory", result.stdout)
+
+    def test_retry_recovers_when_first_write_and_cleanup_leave_probe_file_behind(self):
+        p = Probe(self)
+        state = p.tmp / "blip-state"
+        # First write creates the probe file and times out, and the cleanup rm
+        # immediately after also times out; the share recovers before the retry.
+        blip = self.stand_in_timeout(p, "blip-write-rm", f'''if [ "$1" = /bin/sh ] && [ ! -e "{state}.wrote" ]; then
+  : > "{state}.wrote"
+  : > "$5"
+  exit 124
+fi
+if [ "$1" = /bin/rm ] && [ -e "{state}.wrote" ] && [ ! -e "{state}.rm" ]; then
+  : > "{state}.rm"
+  exit 124
+fi
+exec "$@"
+''')
+        result = p.run(TIMEOUT_CMD=blip)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, p.value("nas_write_probe_success", "Bryan"))
+        self.assertIn("Bryan: write probe passed on the retry", result.stdout)
+        self.assertEqual([], list((p.share("Bryan") / "Backups").iterdir()))
 
     def test_a_write_that_fails_after_creating_the_file_is_cleaned_up(self):
         p = Probe(self)
@@ -336,6 +358,30 @@ exec "$@"
         self.assertEqual(0, p3.value("nas_write_probe_success", "Bryan"))
         self.assertIn("not a symlink", result3.stdout)
         self.assertEqual([], list(outside3.iterdir()))
+
+        # Intermediate symlink under the mount point (Studio's Backups/pi-bots layout) must be refused.
+        p4 = Probe(self)
+        outside4 = p4.tmp / "outside"
+        (outside4 / "pi-bots").mkdir(parents=True)
+        (p4.share("Bryan") / "Backups").rmdir()
+        (p4.share("Bryan") / "Backups").symlink_to(outside4)
+        mp4 = p4.share("Bryan")
+        result4 = p4.run("Bryan", str(mp4), str(mp4 / "Backups" / "pi-bots"))
+        self.assertEqual(0, p4.value("nas_write_probe_success", "Bryan"))
+        self.assertIn("not a symlink", result4.stdout)
+        self.assertEqual([], list((outside4 / "pi-bots").iterdir()))
+
+        # A timed-out `test -L` (exit 124) must fail closed rather than falling through to write.
+        p5 = Probe(self)
+        outside5 = p5.tmp / "outside"
+        outside5.mkdir()
+        (p5.share("Bryan") / "Backups").rmdir()
+        (p5.share("Bryan") / "Backups").symlink_to(outside5)
+        timeout_l = self.stand_in_timeout(p5, "timeout-l", 'if [ "$1" = /bin/test ] && [ "$2" = -L ]; then exit 124; fi\nexec "$@"\n')
+        result5 = p5.run(TIMEOUT_CMD=timeout_l)
+        self.assertEqual(0, p5.value("nas_write_probe_success", "Bryan"))
+        self.assertIn("could not check", result5.stdout)
+        self.assertEqual([], list(outside5.iterdir()))
 
     def test_promtool_accepts_the_metrics(self):
         p = Probe(self, shares=("Bryan", "media"))

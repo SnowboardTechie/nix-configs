@@ -243,7 +243,6 @@ echo $$ > "$LOCK_DIR/pid" || fail "could not write lock pid at $LOCK_DIR/pid"
 locked=1
 # A run killed outright (power loss, SIGKILL) leaves its working directory,
 # which can hold a plaintext copy of the secrets; remove any before going on.
-shopt -s nullglob
 for stale in "$STAGING_DIR"/work-*; do
   if [ -L "$stale" ]; then
     rm -f "$stale" || fail "could not remove symlinked stale working entry $stale"
@@ -253,7 +252,6 @@ for stale in "$STAGING_DIR"/work-*; do
     log "Removed a stale working directory ${stale##*/}."
   fi
 done
-shopt -u nullglob
 
 log "=== bot service backup $STAMP ==="
 
