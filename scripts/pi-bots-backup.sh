@@ -151,6 +151,34 @@ require_local_file() {
   fi
 }
 
+# in_local_dir DIR CMD...: enter DIR, verify the resolved physical directory
+# still matches DIR (not swapped for a symlink after preflight), then run CMD
+# from inside that open directory so a later rename cannot redirect it.
+in_local_dir() (
+  local dir="$1" real
+  shift
+  cd "$dir" || exit 1
+  real=$(pwd -P)
+  if [ "$real" != "$dir" ] && [ "$real" != "/private$dir" ]; then
+    log "ERROR: $dir moved or became a symlink" >&2
+    exit 1
+  fi
+  "$@"
+)
+
+_write_rel() { cat > "./$1"; }
+write_work_file() { in_local_dir "$WORK" _write_rel "$1"; }
+
+_find_sqlite_dbs() {
+  local f
+  while IFS= read -r -d '' f; do
+    case "$f" in ./lock | */lock | *.lock) continue ;; esac
+    if [ ! -L "$f" ] && [ "$(head -c 15 "$f" 2>/dev/null)" = "SQLite format 3" ]; then
+      printf '%s\0' "${f#./}"
+    fi
+  done < <(find . -type f ! -name '*-wal' ! -name '*-shm' ! -name '*-journal' -print0)
+}
+
 # The last successful backup's time survives failed runs: read it back from
 # the previous metrics file.
 previous_success() {
@@ -293,64 +321,83 @@ fi
 WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
 [ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
 work_made=1
-mkdir -p "$WORK/tree/state" "$WORK/tree/secrets"
+in_local_dir "$WORK" mkdir -p ./tree/state ./tree/secrets || fail "could not initialize working directory $WORK"
 
 # --- state: plain files, then SQLite databases through the online backup ---
 stage="copying the state directory"
 excludes=(--exclude '*.sock' --exclude 'lock' --exclude '*.lock' --exclude '*-journal'
   --exclude '*-wal' --exclude '*-shm' --exclude '.DS_Store' --exclude './metrics')
 databases=()
-while IFS= read -r -d '' f; do
-  case "$f" in */lock | *.lock) continue ;; esac
-  [ "$(head -c 15 "$f" 2>/dev/null)" = "SQLite format 3" ] && databases+=("${f#"$STATE_DIR"/}")
-done < <(find "$STATE_DIR" -type f ! -name '*-wal' ! -name '*-shm' ! -name '*-journal' -print0)
+in_local_dir "$STATE_DIR" _find_sqlite_dbs | write_work_file dbs \
+  || fail "scanning the state directory failed"
+while IFS= read -r -d '' rel; do
+  databases+=("$rel")
+done < <(in_local_dir "$WORK" cat ./dbs)
+in_local_dir "$WORK" rm -f ./dbs
 db_excludes=()
 for rel in ${databases[@]+"${databases[@]}"}; do db_excludes+=(--exclude "./$rel"); done
-tar -C "$STATE_DIR" -cf - "${excludes[@]}" ${db_excludes[@]+"${db_excludes[@]}"} . | tar -C "$WORK/tree/state" -xf - \
+in_local_dir "$STATE_DIR" tar -cf - "${excludes[@]}" ${db_excludes[@]+"${db_excludes[@]}"} . \
+  | in_local_dir "$WORK/tree/state" tar -xf - \
   || fail "copying the state directory failed"
 
 stage="copying the SQLite databases"
 for rel in ${databases[@]+"${databases[@]}"}; do
-  mkdir -p "$WORK/tree/state/$(dirname "$rel")"
-  # -init /dev/null keeps sqlite3 from reading user-writable ~/.sqliterc
-  # (whose .shell commands would run under the TCC-consented launcher).
-  "$SQLITE" -init /dev/null "$STATE_DIR/$rel" ".timeout 60000" ".backup '$WORK/tree/state/$rel'" \
+  db_parent=$(dirname "$rel")
+  if [ "$db_parent" = "." ]; then
+    require_local_dir "$WORK/tree/state" || fail "unsafe working state directory $WORK/tree/state"
+  else
+    ensure_local_dir "$WORK/tree/state/$db_parent" 700 || fail "unsafe working directory $WORK/tree/state/$db_parent"
+  fi
+  [ ! -L "$WORK/tree/state/$rel" ] && [ ! -e "$WORK/tree/state/$rel" ] \
+    || fail "working database path already exists or is a symlink: $WORK/tree/state/$rel"
+  # -init /dev/null disables user-writable ~/.sqliterc; -nofollow and
+  # in_local_dir stop a mid-run symlink swap on STATE_DIR or the DB file.
+  in_local_dir "$STATE_DIR" "$SQLITE" -init /dev/null -nofollow "./$rel" \
+    ".timeout 60000" ".backup '$WORK/tree/state/$rel'" \
     || fail "SQLite online backup of $rel failed"
   # The copy can keep the source's WAL mode, and Apple's SQLite can leave
   # -wal and -shm files beside it; switch it to rollback mode so the one file
   # holds everything and opens on its own.
-  "$SQLITE" -init /dev/null "$WORK/tree/state/$rel" "PRAGMA journal_mode=DELETE;" >/dev/null \
+  in_local_dir "$WORK/tree/state" "$SQLITE" -init /dev/null -nofollow "./$rel" \
+    "PRAGMA journal_mode=DELETE;" >/dev/null \
     || fail "could not take the copy of $rel out of WAL mode"
-  check=$("$SQLITE" -init /dev/null "$WORK/tree/state/$rel" "PRAGMA quick_check;" 2>&1 || true)
+  check=$(in_local_dir "$WORK/tree/state" "$SQLITE" -init /dev/null -nofollow "./$rel" \
+    "PRAGMA quick_check;" 2>&1 || true)
   [ "$check" = "ok" ] || fail "quick_check on the copy of $rel returned: $(printf '%s' "$check" | head -n 3)"
-  [ ! -s "$WORK/tree/state/$rel-wal" ] || fail "the copy of $rel still has a WAL file"
-  rm -f "$WORK/tree/state/$rel-wal" "$WORK/tree/state/$rel-shm"
+  in_local_dir "$WORK/tree/state" test ! -s "./$rel-wal" || fail "the copy of $rel still has a WAL file"
+  in_local_dir "$WORK/tree/state" rm -f "./$rel-wal" "./$rel-shm"
 done
 
 stage="copying the secrets directory"
-tar -C "$SECRETS_DIR" -cf - --exclude '.DS_Store' . | tar -C "$WORK/tree/secrets" -xf - \
+in_local_dir "$SECRETS_DIR" tar -cf - --exclude '.DS_Store' . \
+  | in_local_dir "$WORK/tree/secrets" tar -xf - \
   || fail "copying the secrets directory failed"
 # Listed by tar, as the check below lists the decrypted archive, so both
 # sides escape names (non-ASCII ones in the C locale) the same way.
-tar -C "$WORK/tree" -cf - state secrets | tar -tf - | grep -v '/$' | LC_ALL=C sort > "$WORK/members" \
+in_local_dir "$WORK/tree" tar -cf - state secrets | tar -tf - | grep -v '/$' | LC_ALL=C sort \
+  | write_work_file members \
   || fail "listing the archive's members failed"
-files=$(wc -l < "$WORK/members" | tr -d ' ')
+files=$(in_local_dir "$WORK" wc -l ./members | awk '{print $1}')
 
 # --- archive and encrypt on local disk -------------------------------------
 stage="encrypting the archive"
-tar -C "$WORK/tree" -cf - state secrets | "$ZSTD" -q -T0 -c | "$AGE" -e "${recipients[@]}" -o "$WORK/$ARCHIVE" \
+in_local_dir "$WORK/tree" tar -cf - state secrets | "$ZSTD" -q -T0 -c | "$AGE" -e "${recipients[@]}" \
+  | write_work_file "$ARCHIVE" \
   || fail "building the encrypted archive failed"
-rm -rf "$WORK/tree"
+in_local_dir "$WORK" rm -rf ./tree
 if [ -n "$AGE_IDENTITY" ]; then
   stage="checking the archive opens"
-  "$AGE" -d -i "$AGE_IDENTITY" "$WORK/$ARCHIVE" | "$ZSTD" -q -d -c | tar -tf - | grep -v '/$' \
-    | LC_ALL=C sort > "$WORK/listed" || true
-  cmp -s "$WORK/members" "$WORK/listed" \
-    || fail "the archive does not open to the $files files put in (got $(wc -l < "$WORK/listed" | tr -d ' '))"
+  require_local_file "$AGE_IDENTITY" || fail "unsafe or missing age identity at $AGE_IDENTITY"
+  in_local_dir "$WORK" test ! -L "./$ARCHIVE" || fail "working archive must not be a symlink"
+  in_local_dir "$WORK" "$AGE" -d -i "$AGE_IDENTITY" "./$ARCHIVE" | "$ZSTD" -q -d -c | tar -tf - | grep -v '/$' \
+    | LC_ALL=C sort | write_work_file listed || true
+  in_local_dir "$WORK" cmp -s ./members ./listed \
+    || fail "the archive does not open to the $files files put in (got $(in_local_dir "$WORK" wc -l ./listed 2>/dev/null | awk '{print $1}'))"
 fi
-sha=$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')
-archive_bytes=$(stat -f %z "$WORK/$ARCHIVE")
-cat > "$WORK/MANIFEST.json" <<EOF
+in_local_dir "$WORK" test ! -L "./$ARCHIVE" || fail "working archive must not be a symlink"
+sha=$(in_local_dir "$WORK" shasum -a 256 "./$ARCHIVE" | awk '{print $1}')
+archive_bytes=$(in_local_dir "$WORK" stat -f %z "./$ARCHIVE")
+write_work_file MANIFEST.json <<EOF
 {"stamp": "$STAMP", "archive": "$ARCHIVE", "sha256": "$sha", "bytes": $archive_bytes, "files": $files, "databases": ${#databases[@]}, "encryption": "age", "format": "tar of state/ and secrets/, zstd, age"}
 EOF
 
@@ -386,7 +433,7 @@ if [ "$MOUNT_DEVICE_CHECK" = 1 ]; then
 fi
 run mkdir "$PARTIAL" || fail "could not create $PARTIAL"
 partial_made=1
-run cp -P "$WORK/$ARCHIVE" "$WORK/MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"
+in_local_dir "$WORK" run cp -P "./$ARCHIVE" "./MANIFEST.json" "$PARTIAL/" || fail "copying to $PARTIAL failed"
 stage="reading the NAS copy back"
 for f in "$ARCHIVE" MANIFEST.json; do
   if share_test -L "$PARTIAL/$f"; then
@@ -395,7 +442,7 @@ for f in "$ARCHIVE" MANIFEST.json; do
   if ! share_test -f "$PARTIAL/$f"; then
     fail "NAS copy $PARTIAL/$f is not a regular file"
   fi
-  want=$(shasum -a 256 "$WORK/$f" | awk '{print $1}')
+  want=$(in_local_dir "$WORK" shasum -a 256 "./$f" | awk '{print $1}')
   got=$(run shasum -a 256 "$PARTIAL/$f" | awk '{print $1}') || fail "could not read back $f"
   [ "$want" = "$got" ] || fail "checksum mismatch on the NAS copy of $f"
 done

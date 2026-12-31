@@ -638,6 +638,86 @@ exec /usr/bin/stat "$@"
         self.assertEqual(0, res.returncode, res.stderr)
         self.assertFalse(marker.exists())
 
+    def test_refuses_mid_run_symlink_swaps_on_state_secrets_db_and_work_dirs(self):
+        # 1. Swap STATE_DIR to a symlink after preflight (during MOUNT_CMD).
+        b1 = Backup(self)
+        outside1 = b1.tmp / "outside-state"
+        outside1.mkdir()
+        (outside1 / "private.txt").write_text("secret")
+        swap_state = b1.tmp / "swap-state-mount"
+        swap_state.write_text(f"""#!/bin/sh
+mv "{b1.state}" "{b1.tmp}/state-orig"
+ln -s "{outside1}" "{b1.state}"
+cat "$TABLE"
+""")
+        swap_state.chmod(0o755)
+        res1 = b1.run(MOUNT_CMD=str(swap_state))
+        self.assertNotEqual(0, res1.returncode)
+        self.assertIn("moved or became a symlink", res1.stderr)
+        self.assertEqual([], b1.published())
+
+        # 2. Swap SECRETS_DIR to a symlink after STATE_DIR copy (during SQLITE).
+        b2 = Backup(self)
+        outside2 = b2.tmp / "outside-secrets"
+        outside2.mkdir()
+        (outside2 / "private.txt").write_text("secret")
+        swap_secrets = b2.tmp / "swap-secrets-sqlite"
+        swap_secrets.write_text(f"""#!/bin/sh
+if [ ! -L "{b2.secrets}" ]; then
+  mv "{b2.secrets}" "{b2.tmp}/secrets-orig"
+  ln -s "{outside2}" "{b2.secrets}"
+fi
+exec /usr/bin/sqlite3 "$@"
+""")
+        swap_secrets.chmod(0o755)
+        res2 = b2.run(SQLITE=str(swap_secrets))
+        self.assertNotEqual(0, res2.returncode)
+        self.assertIn("moved or became a symlink", res2.stderr)
+        self.assertEqual([], b2.published())
+
+        # 3. Swap a discovered SQLite database to a symlink right before sqlite3 opens it.
+        b3 = Backup(self)
+        outside_db = b3.tmp / "outside.db"
+        db = sqlite3.connect(outside_db)
+        db.execute("CREATE TABLE secret(v TEXT)")
+        db.execute("INSERT INTO secret VALUES ('tcc-data')")
+        db.commit()
+        db.close()
+        target_db = b3.state / "bots" / "bob-bot" / "bridge.db"
+        swap_db = b3.tmp / "swap-db-sqlite"
+        swap_db.write_text(f"""#!/bin/sh
+if [ ! -L "{target_db}" ]; then
+  mv "{target_db}" "{b3.tmp}/bridge-orig.db"
+  ln -s "{outside_db}" "{target_db}"
+fi
+exec /usr/bin/sqlite3 "$@"
+""")
+        swap_db.chmod(0o755)
+        res3 = b3.run(SQLITE=str(swap_db))
+        self.assertNotEqual(0, res3.returncode)
+        self.assertEqual([], b3.published())
+
+        # 4. Swap WORK/tree/secrets to a symlink before extracting SECRETS_DIR into it.
+        b4 = Backup(self)
+        outside4 = b4.tmp / "outside-work"
+        outside4.mkdir()
+        swap_work = b4.tmp / "swap-work-sqlite"
+        swap_work.write_text(f"""#!/bin/sh
+for d in "{b4.staging}"/work-*/tree/secrets; do
+  if [ -d "$d" ] && [ ! -L "$d" ]; then
+    rmdir "$d"
+    ln -s "{outside4}" "$d"
+  fi
+done
+exec /usr/bin/sqlite3 "$@"
+""")
+        swap_work.chmod(0o755)
+        res4 = b4.run(SQLITE=str(swap_work))
+        self.assertNotEqual(0, res4.returncode)
+        self.assertIn("moved or became a symlink", res4.stderr)
+        self.assertEqual([], list(outside4.iterdir()))
+        self.assertEqual([], b4.published())
+
     def test_state_without_databases_backs_up_cleanly(self):
         b = Backup(self)
         b.held.close()
