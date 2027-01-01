@@ -3,7 +3,7 @@
 #
 # Runs scripts/pi-bots-backup.sh from a user LaunchAgent. It takes the state
 # directory (key stores, bridge journals, sync positions, Pi sessions; SQLite
-# through the online backup) and the secrets directory (recovery keys, access
+# through `VACUUM INTO`) and the secrets directory (recovery keys, access
 # tokens, the registration file), packs them into one tar, compresses it and
 # encrypts it with age to `ageRecipients` before anything leaves the Studio.
 # Only public keys are configured here; the identity that decrypts the

@@ -4,10 +4,10 @@
 #
 # What it takes: the service's state directory (each bot's Matrix key store,
 # bridge journal, sync position and Pi session; SQLite databases through
-# SQLite's online backup, each quick_check'd) and its secrets directory
+# `VACUUM INTO`, each quick_check'd) and its secrets directory
 # (recovery keys, access tokens, the owner file and the application-service
 # registration). Not taken: sockets, lock files, SQLite -wal/-shm/-journal
-# files (the online backup already holds their contents) and the metrics
+# files (the `VACUUM INTO` copy already holds their contents) and the metrics
 # directory. Bot directories are in Git and are not taken.
 #
 # Everything goes into one tar, compressed with zstd and encrypted with age to
@@ -158,7 +158,8 @@ in_local_dir() (
   local dir="$1" real
   shift
   cd "$dir" || exit 1
-  real=$(pwd -P)
+  # /bin/pwd -P asks the kernel (getcwd) rather than bash's cached $PWD string.
+  real=$(/bin/pwd -P)
   if [ "$real" != "$dir" ] && [ "$real" != "/private$dir" ]; then
     log "ERROR: $dir moved or became a symlink" >&2
     exit 1
@@ -261,7 +262,6 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   fi
   rm -f "$LOCK_DIR/pid"
   rmdir "$LOCK_DIR" 2>/dev/null || fail "could not recover a stale lock at $LOCK_DIR"
-  [ ! -L "$LOCK_DIR" ] || fail "lock path must not be a symlink: $LOCK_DIR"
   mkdir "$LOCK_DIR" || fail "could not take the lock at $LOCK_DIR"
   log "Recovered a stale lock."
 fi
@@ -321,10 +321,10 @@ fi
 WORK=$(mktemp -d "$STAGING_DIR/work-${STAMP}.XXXXXX") || fail "could not create working directory under $STAGING_DIR"
 [ -d "$WORK" ] && [ ! -L "$WORK" ] || fail "working directory is not a real directory: $WORK"
 work_made=1
-WORK_REAL=$(in_local_dir "$WORK" pwd -P) || fail "could not resolve working directory $WORK"
+WORK_REAL=$(in_local_dir "$WORK" /bin/pwd -P) || fail "could not resolve working directory $WORK"
 in_local_dir "$WORK" mkdir -p ./tree/state ./tree/secrets || fail "could not initialize working directory $WORK"
 
-# --- state: plain files, then SQLite databases through the online backup ---
+# --- state: plain files, then SQLite databases through VACUUM INTO ---
 stage="copying the state directory"
 excludes=(--exclude '*.sock' --exclude 'lock' --exclude '*.lock' --exclude '*-journal'
   --exclude '*-wal' --exclude '*-shm' --exclude '.DS_Store' --exclude './metrics')
@@ -356,7 +356,7 @@ for rel in ${databases[@]+"${databases[@]}"}; do
   # and writes a single standalone rollback-mode copy directly from WAL sources.
   in_local_dir "$STATE_DIR" "$SQLITE" -init /dev/null -nofollow "./$rel" \
     ".timeout 60000" "VACUUM INTO '$dest_sql';" \
-    || fail "SQLite online backup of $rel failed"
+    || fail "SQLite VACUUM INTO copy of $rel failed"
   check=$(in_local_dir "$WORK/tree/state" "$SQLITE" -init /dev/null -nofollow "./$rel" \
     "PRAGMA quick_check;" 2>&1 || true)
   [ "$check" = "ok" ] || fail "quick_check on the copy of $rel returned: $(printf '%s' "$check" | head -n 3)"
